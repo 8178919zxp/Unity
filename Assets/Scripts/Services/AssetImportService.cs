@@ -246,7 +246,7 @@ namespace AssetRepairTool.Services
             {
                 string message = $"读取文件信息时发生异常：{ex.GetType().Name}: {ex.Message}";
                 _logging.Add(moduleName, $"导入失败：「{fileName}」{message}", LogResult.Error);
-                return AssetImportResult.Failed(ImportErrorCode.InvalidFileHeader, message, ex.HResult);
+                return AssetImportResult.Failed(ImportErrorCode.UnexpectedError, message, ex.HResult);
             }
 
             if (readResult == null || !readResult.Success || readResult.Info == null)

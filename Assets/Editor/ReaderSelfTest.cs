@@ -65,6 +65,7 @@ namespace AssetRepairTool.EditorTools
                 TestPreviewPolicy(service, logging);
                 TestFormatsAndBatch(service, logging);
                 TestPickerIntegration(logging);
+                TestFileAccessAndReaderExceptions(logging);
 
                 Check(changedModules.Contains(ModuleType.Model3D), "Model3D 列表变更事件应被触发");
                 Check(changedModules.Contains(ModuleType.Audio), "Audio 列表变更事件应被触发");
@@ -563,6 +564,91 @@ namespace AssetRepairTool.EditorTools
                     "PickerStub: 批量中不支持格式应单独失败");
                 Check(service.GetCount(ModuleType.Model3D) == 1, "PickerStub: 仅合法文件进入列表");
                 Check(service.Clear(ModuleType.Model3D) == 1, "PickerStub: 测试结束清理 1 条记录");
+            }
+        }
+
+        // ------------------------------------------------------------------ 文件占用与读取器异常
+        private static void TestFileAccessAndReaderExceptions(LoggingService logging)
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "asset-repair-selftest-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string lockedModel = Path.Combine(tempDir, "locked_model.fbx");
+                string lockedSkybox = Path.Combine(tempDir, "locked_skybox.png");
+                File.WriteAllBytes(lockedModel, new byte[64]);
+                File.WriteAllBytes(lockedSkybox, new byte[64]);
+
+                AssetInfoReaderRegistry registry = AssetInfoReaderRegistry.CreateDefault();
+                using (var holdModel = new FileStream(lockedModel, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                using (var holdSkybox = new FileStream(lockedSkybox, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                using (var service = new AssetImportService(
+                           logging,
+                           new StubFilePicker(_ => FilePickResult.Cancelled()),
+                           registry))
+                {
+                    // 读取器层：文件被独占锁定时，只读打开应失败并返回 Unreadable。
+                    AssetInfoReadResult modelRead = new ModelInfoReader().Read(
+                        ModuleType.Model3D, lockedModel, new AssetFormatInfo(".fbx", "FBX"));
+                    Check(!modelRead.Success && modelRead.ErrorCode == ImportErrorCode.Unreadable && modelRead.Info == null,
+                        "FileAccess: 被独占占用的模型文件应由读取器返回 Unreadable");
+
+                    AssetInfoReadResult skyRead = new SkyboxInfoReader().Read(
+                        ModuleType.Skybox, lockedSkybox, new AssetFormatInfo(".png", "PNG"));
+                    Check(!skyRead.Success && skyRead.ErrorCode == ImportErrorCode.Unreadable && skyRead.Info == null,
+                        "FileAccess: 被独占占用的天空盒文件应由读取器返回 Unreadable");
+
+                    // 服务层：无论占用错误来自元数据阶段还是读取器阶段，都必须失败、写日志且不进入列表。
+                    int logsBefore = logging.Entries.Count;
+                    AssetImportResult modelImport = service.ImportPath(ModuleType.Model3D, lockedModel);
+                    Check(!modelImport.Success && modelImport.Item == null &&
+                          modelImport.ErrorCode == ImportErrorCode.Unreadable,
+                        $"FileAccess: 被占用模型文件应返回 Unreadable，实际 {modelImport.ErrorCode}");
+                    Check(service.GetCount(ModuleType.Model3D) == 0, "FileAccess: 被占用模型文件不应进入列表");
+
+                    AssetImportResult skyImport = service.ImportPath(ModuleType.Skybox, lockedSkybox);
+                    Check(!skyImport.Success && skyImport.Item == null &&
+                          skyImport.ErrorCode == ImportErrorCode.Unreadable &&
+                          service.GetCount(ModuleType.Skybox) == 0,
+                        "FileAccess: 被占用天空盒文件应返回 Unreadable 且不进入列表");
+                    Check(HasLog(logging, logsBefore, LogResult.Error, null), "FileAccess: 被占用文件应写入失败日志");
+                }
+            }
+            finally
+            {
+                try
+                {
+                    Directory.Delete(tempDir, true);
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning("[ReaderSelfTest] 临时目录清理失败：" + ex.Message);
+                }
+            }
+
+            // 读取器抛出未知异常：服务应返回 UnexpectedError（不再误报为文件头错误），不污染列表。
+            var throwingRegistry = new AssetInfoReaderRegistry();
+            throwingRegistry.Register(ModuleType.Model3D, new ThrowingReader());
+            using (var service = new AssetImportService(
+                       logging,
+                       new StubFilePicker(_ => FilePickResult.Cancelled()),
+                       throwingRegistry))
+            {
+                int logsBefore = logging.Entries.Count;
+                AssetImportResult result = service.ImportPath(ModuleType.Model3D, Fixture("model_sample.fbx"));
+                Check(!result.Success && result.Item == null && result.ErrorCode == ImportErrorCode.UnexpectedError,
+                    $"ReaderException: 应返回 UnexpectedError 且不携带 Item，实际 {result.ErrorCode}");
+                Check(service.GetCount(ModuleType.Model3D) == 0, "ReaderException: 失败不应留下任何列表记录");
+                Check(HasLog(logging, logsBefore, LogResult.Error, "读取文件信息时发生异常"),
+                    "ReaderException: 应写入包含异常类型的失败日志");
+            }
+        }
+
+        private sealed class ThrowingReader : IAssetInfoReader
+        {
+            public AssetInfoReadResult Read(ModuleType moduleType, string fullPath, AssetFormatInfo format)
+            {
+                throw new InvalidOperationException("selftest reader failure");
             }
         }
 

@@ -84,6 +84,12 @@ namespace AssetRepairTool.Platform.Windows
                 int hr = CoCreateInstance(ref clsid, IntPtr.Zero, CLSCTX_INPROC_SERVER, ref iid, out object comObject);
                 if (hr < 0 || comObject == null)
                 {
+                    // 失败时若运行时仍返回了非空对象，也先释放原始 COM 引用。
+                    if (comObject != null)
+                    {
+                        ReleaseRawComObject(comObject, diagnostics);
+                    }
+
                     return Fail($"创建文件对话框失败（HRESULT 0x{hr:X8}）。", hr, diagnostics);
                 }
 
@@ -176,7 +182,13 @@ namespace AssetRepairTool.Platform.Windows
                     }
                     else
                     {
-                        folderItem = null;
+                        // SHCreateItemFromParsingName 失败时按 COM 约定通常不写出接口；
+                        // 若实际返回了非空引用，仍显式释放，避免失败路径泄漏。
+                        if (folderItem != null)
+                        {
+                            ReleaseComObject(ref folderItem, diagnostics);
+                        }
+
                         diagnostics.AddNote($"SHCreateItemFromParsingName hr=0x{hr:X8}");
                     }
                 }

@@ -20,20 +20,23 @@ namespace AssetRepairTool.Import
 
             try
             {
-                if (!File.Exists(fullPath))
+                // 只打开只读句柄确认文件存在、非空且当前可读（例如未被其他进程独占锁定），随后立即关闭；
+                // 不读取文件内容，也不解析模型结构。
+                using (var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 {
-                    return AssetInfoReadResult.Failed(ImportErrorCode.FileNotFound, $"文件不存在：{fullPath}");
+                    if (stream.Length <= 0)
+                    {
+                        return AssetInfoReadResult.Failed(ImportErrorCode.EmptyFile, "文件为空（0 字节）。");
+                    }
                 }
-
-                var fileInfo = new FileInfo(fullPath);
-                if (fileInfo.Length <= 0)
-                {
-                    return AssetInfoReadResult.Failed(ImportErrorCode.EmptyFile, "文件为空（0 字节）。");
-                }
+            }
+            catch (FileNotFoundException)
+            {
+                return AssetInfoReadResult.Failed(ImportErrorCode.FileNotFound, $"文件不存在：{fullPath}");
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is SecurityException)
             {
-                return AssetInfoReadResult.Failed(ImportErrorCode.Unreadable, $"无法读取文件信息：{ex.Message}", ex.HResult);
+                return AssetInfoReadResult.Failed(ImportErrorCode.Unreadable, $"无法读取文件：{ex.Message}", ex.HResult);
             }
 
             // 仅返回格式名，不声称已解析任何模型结构。
