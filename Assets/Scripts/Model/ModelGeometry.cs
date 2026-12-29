@@ -95,6 +95,26 @@ namespace AssetRepairTool.Model
         /// <summary>材质下标（指向 ModelDocument.Materials）；-1 表示未指定材质。</summary>
         public int MaterialIndex { get; }
 
+        private int _nodeIndex = -1;
+
+        /// <summary>
+        /// 所属层级节点下标（指向 ModelDocument.Hierarchy）；-1 表示未归属任何 o/g 节点。
+        /// 用于在不拆分全局顶点数组的前提下，按面保留 OBJ 等格式的对象/分组归属信息。
+        /// </summary>
+        public int NodeIndex
+        {
+            get => _nodeIndex;
+            set
+            {
+                if (value < -1)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(value), "节点索引不能小于 -1。");
+                }
+
+                _nodeIndex = value;
+            }
+        }
+
         private static int[] NormalizeOptionalIndices(int[] indices, int expectedLength, string paramName)
         {
             if (indices == null || indices.Length == 0)

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using AssetRepairTool.AssetData;
 using AssetRepairTool.Core;
 using AssetRepairTool.Import;
@@ -84,6 +85,7 @@ namespace AssetRepairTool.EditorTools
                 TestFileRecheck();
                 TestTaskGateAndSnapshots(logging);
                 TestModelDomain();
+                TestObjModelCodec();
 
                 Check(changedModules.Contains(ModuleType.Model3D), "Model3D 列表变更事件应被触发");
                 Check(changedModules.Contains(ModuleType.Audio), "Audio 列表变更事件应被触发");
@@ -1539,6 +1541,422 @@ namespace AssetRepairTool.EditorTools
             Check(!passthroughWrite.Success && passthroughWrite.ErrorCode == ModelErrorCode.OutputFileExists &&
                   passthroughWrite.Message == "输出已存在",
                 "S1: 编解码器返回的写入 Failed 结果应由注册表原样透传");
+        }
+
+        // ------------------------------------------------------------------ 第四阶段 S2 第一步：OBJ 只读解析原型
+        private static void TestObjModelCodec()
+        {
+            var codec = new ObjModelCodec();
+            Check(codec.FormatId == "obj" && codec.Extensions.Count == 1 && codec.Extensions[0] == ".obj",
+                "S2: ObjModelCodec 的 FormatId 应为 obj 且声明扩展名 .obj");
+            Check(codec.Capabilities.Has(ModelCapabilities.Recognize) &&
+                  codec.Capabilities.Has(ModelCapabilities.Read) &&
+                  codec.Capabilities.Has(ModelCapabilities.Inspect) &&
+                  codec.Capabilities.Has(ModelCapabilities.Mesh) &&
+                  codec.Capabilities.Has(ModelCapabilities.Normals) &&
+                  codec.Capabilities.Has(ModelCapabilities.TexCoords) &&
+                  codec.Capabilities.Has(ModelCapabilities.Materials) &&
+                  codec.Capabilities.Has(ModelCapabilities.Hierarchy),
+                "S2: OBJ 原型应声明 Recognize/Read/Inspect 与网格/法线/UV/材质/层级能力");
+            Check(!codec.Capabilities.Has(ModelCapabilities.Write) &&
+                  !codec.Capabilities.Has(ModelCapabilities.Textures) &&
+                  !codec.Capabilities.Has(ModelCapabilities.Skins) &&
+                  !codec.Capabilities.Has(ModelCapabilities.Animations),
+                "S2: OBJ 原型不得声明 Write/Textures/Skins/Animations 能力");
+            Check(codec.CanRead(".obj") && codec.CanRead("OBJ") && codec.CanRead(" .Obj ") &&
+                  !codec.CanRead(".fbx") && !codec.CanRead("") && !codec.CanRead(null) &&
+                  !codec.CanWrite(".obj") && !codec.CanWrite("obj"),
+                "S2: CanRead 应只接受 .obj（大小写/空白兼容），CanWrite 应始终 false");
+
+            var registry = new ModelCodecRegistry();
+            registry.Register(codec);
+            Check(registry.Count == 1 &&
+                  registry.TryGetByFormatId("obj", out IModelCodec foundById) && ReferenceEquals(foundById, codec) &&
+                  registry.TryGetByExtension(".OBJ", out IModelCodec foundByExt) && ReferenceEquals(foundByExt, codec),
+                "S2: ObjModelCodec 应可注册到 ModelCodecRegistry 并按格式/扩展名查到");
+
+            // ---------- 基础解析：v/vt/vn/f 四种角点形式、o/g、mtllib/usemtl ----------
+            string basicPath = ObjFixture("obj_basic.obj");
+            ModelReadResult basic = registry.Read(basicPath);
+            Check(basic.Success && basic.Document != null && basic.Document.SourceFormat == "obj" &&
+                  basic.Document.SourcePath == Path.GetFullPath(basicPath) &&
+                  basic.Document.Capabilities == codec.Capabilities,
+                "S2: 基础 OBJ 应通过注册表读取成功并保留规范化路径与能力声明");
+            ModelDocument basicDoc = basic.Document;
+            Check(basicDoc != null && basicDoc.Meshes.Count == 1 && basicDoc.Meshes[0].Name == "obj_basic" &&
+                  basicDoc.Meshes[0].Positions.Count == 4 && basicDoc.Meshes[0].TexCoords.Count == 4 &&
+                  basicDoc.Meshes[0].Normals.Count == 1 && basicDoc.Meshes[0].Faces.Count == 4,
+                "S2: 基础 OBJ 应解析出 1 个网格（4 顶点/4 UV/1 法线/4 面）");
+            Check(basicDoc != null && basicDoc.Meshes[0].Positions[2].X == 1f && basicDoc.Meshes[0].Positions[2].Y == 1f &&
+                  basicDoc.Meshes[0].TexCoords[3].X == 0f && basicDoc.Meshes[0].TexCoords[3].Y == 1f &&
+                  basicDoc.Meshes[0].Normals[0].Z == 1f,
+                "S2: 顶点/纹理坐标/法线数值应按源文件解析");
+            ModelFace basicFace0 = basicDoc != null ? basicDoc.Meshes[0].Faces[0] : null;
+            ModelFace basicFace1 = basicDoc != null ? basicDoc.Meshes[0].Faces[1] : null;
+            ModelFace basicFace2 = basicDoc != null ? basicDoc.Meshes[0].Faces[2] : null;
+            ModelFace basicFace3 = basicDoc != null ? basicDoc.Meshes[0].Faces[3] : null;
+            Check(basicFace0 != null && SequenceEqual(basicFace0.PositionIndices, 0, 1, 2, 3) &&
+                  SequenceEqual(basicFace0.TexCoordIndices, 0, 1, 2, 3) &&
+                  SequenceEqual(basicFace0.NormalIndices, 0, 0, 0, 0) &&
+                  basicFace0.MaterialIndex == 0 && basicFace0.NodeIndex == 1,
+                "S2: v/vt/vn 四边形面应解析为 4 角点、材质 mat_front、节点 Front");
+            Check(basicFace1 != null && SequenceEqual(basicFace1.PositionIndices, 0, 1, 2) &&
+                  basicFace1.TexCoordIndices.Length == 0 && SequenceEqual(basicFace1.NormalIndices, 0, 0, 0) &&
+                  basicFace1.MaterialIndex == 1 && basicFace1.NodeIndex == 2,
+                "S2: v//vn 形式面应无 UV 索引并保留法线与材质/节点归属");
+            Check(basicFace2 != null && SequenceEqual(basicFace2.PositionIndices, 0, 1, 2) &&
+                  basicFace2.TexCoordIndices.Length == 0 && basicFace2.NormalIndices.Length == 0 &&
+                  basicFace2.MaterialIndex == 1 && basicFace2.NodeIndex == 2,
+                "S2: 纯 v 形式面应无 UV/法线索引");
+            Check(basicFace3 != null && SequenceEqual(basicFace3.PositionIndices, 0, 1, 3) &&
+                  SequenceEqual(basicFace3.TexCoordIndices, 0, 1, 3) &&
+                  basicFace3.MaterialIndex == 0 && basicFace3.NodeIndex == 3,
+                "S2: 第二个对象的 v/vt/vn 面应归属 SecondObject 节点");
+            Check(basicDoc != null && basicDoc.Hierarchy.Count == 4 &&
+                  basicDoc.Hierarchy[0].Name == "Cube" && basicDoc.Hierarchy[0].ParentIndex == -1 && basicDoc.Hierarchy[0].MeshIndex == 0 &&
+                  basicDoc.Hierarchy[1].Name == "Front" && basicDoc.Hierarchy[1].ParentIndex == 0 &&
+                  basicDoc.Hierarchy[2].Name == "Side" && basicDoc.Hierarchy[2].ParentIndex == 0 &&
+                  basicDoc.Hierarchy[3].Name == "SecondObject" && basicDoc.Hierarchy[3].ParentIndex == -1,
+                "S2: o 应映射为根节点，g 应映射为当前对象的子节点");
+            Check(basicDoc != null && basicDoc.Materials.Count == 2 &&
+                  basicDoc.Materials[0].Name == "mat_front" && basicDoc.Materials[1].Name == "mat_side" &&
+                  basicDoc.MaterialLibraryReferences.Count == 2 &&
+                  basicDoc.MaterialLibraryReferences[0] == "materials.mtl" &&
+                  basicDoc.MaterialLibraryReferences[1] == "extra_library.mtl",
+                "S2: usemtl 应映射为材质列表，mtllib 应保留全部材质库引用");
+            Check(basicDoc != null && basicDoc.Warnings.Count == 0 &&
+                  basic.Report != null && basic.Report.InspectionSupported && basic.Report.ErrorCode == ModelErrorCode.None &&
+                  basic.Report.ErrorCount == 0 && basic.Report.WarningCount == 0 && basic.Report.IsClean &&
+                  basic.Report.InfoCount == 1 && ContainsIssueCode(basic.Report, "mtl_not_parsed"),
+                "S2: 基础 OBJ 不应产生警告，检测报告应注明未解析 MTL 内容（Info 不影响 IsClean）");
+
+            // ---------- 负索引 ----------
+            ModelReadResult negative = codec.Read(ObjFixture("obj_negative_indices.obj"));
+            Check(negative.Success && negative.Document != null && negative.Document.Meshes[0].Faces.Count == 2 &&
+                  SequenceEqual(negative.Document.Meshes[0].Faces[0].PositionIndices, 0, 1, 2, 3) &&
+                  SequenceEqual(negative.Document.Meshes[0].Faces[0].TexCoordIndices, 0, 1, 2, 3) &&
+                  SequenceEqual(negative.Document.Meshes[0].Faces[0].NormalIndices, 0, 0, 0, 0) &&
+                  SequenceEqual(negative.Document.Meshes[0].Faces[1].PositionIndices, 0, 2, 3) &&
+                  negative.Document.Meshes[0].Faces[1].TexCoordIndices.Length == 0 &&
+                  SequenceEqual(negative.Document.Meshes[0].Faces[1].NormalIndices, 0, 0, 0),
+                "S2: 负索引（v/vt/vn 与 v//vn）应解析为正确的 0 基下标");
+            Check(negative.Document != null && negative.Document.Hierarchy.Count == 1 && negative.Document.Hierarchy[0].Name == "Negative" &&
+                  negative.Document.Warnings.Count == 0,
+                "S2: 负索引样例的 o 节点与警告状态应正确");
+
+            // ---------- 多边形：保留原始顶点数量与顺序 ----------
+            ModelReadResult polygon = codec.Read(ObjFixture("obj_polygon.obj"));
+            Check(polygon.Success && polygon.Document != null && polygon.Document.Meshes[0].Faces.Count == 2,
+                "S2: 多边形样例应解析出 2 个面（不做三角化）");
+            ModelFace polyFace0 = polygon.Document != null ? polygon.Document.Meshes[0].Faces[0] : null;
+            ModelFace polyFace1 = polygon.Document != null ? polygon.Document.Meshes[0].Faces[1] : null;
+            Check(polyFace0 != null && polyFace0.PositionIndices.Length == 5 &&
+                  SequenceEqual(polyFace0.PositionIndices, 0, 1, 2, 3, 4) &&
+                  polyFace0.TexCoordIndices.Length == 0 && polyFace0.NormalIndices.Length == 0,
+                "S2: 五边形面应保留 5 个顶点及原始顺序，不得三角化");
+            Check(polyFace1 != null && polyFace1.PositionIndices.Length == 6 &&
+                  SequenceEqual(polyFace1.PositionIndices, 0, 1, 2, 3, 4, 5) &&
+                  SequenceEqual(polyFace1.TexCoordIndices, 0, 1, 2, 3, 4, 5) &&
+                  polyFace1.NormalIndices.Length == 6,
+                "S2: 六边形 v/vt/vn 面应保留 6 个角点及原始顺序");
+
+            // ---------- 缺失属性与混合角点 ----------
+            ModelReadResult missing = codec.Read(ObjFixture("obj_missing_attributes.obj"));
+            Check(missing.Success && missing.Document != null && missing.Document.Meshes[0].Faces.Count == 4,
+                "S2: 缺失属性样例应解析出 4 个面");
+            if (missing.Document != null && missing.Document.Meshes[0].Faces.Count == 4)
+            {
+                var faces = missing.Document.Meshes[0].Faces;
+                Check(faces[0].TexCoordIndices.Length == 0 && faces[0].NormalIndices.Length == 0,
+                    "S2: 纯 v 面应无 UV/法线索引");
+                Check(SequenceEqual(faces[1].TexCoordIndices, 0, 1, 0) && faces[1].NormalIndices.Length == 0,
+                    "S2: v/vt 面应只有 UV 索引");
+                Check(faces[2].TexCoordIndices.Length == 0 && SequenceEqual(faces[2].NormalIndices, 0, 0, 0),
+                    "S2: v//vn 面应只有法线索引");
+                Check(SequenceEqual(faces[3].TexCoordIndices, 0, -1, 0) &&
+                      SequenceEqual(faces[3].NormalIndices, -1, 0, -1),
+                    "S2: 同一面混合角点形式时缺失的 UV/法线索引应记为 -1，不得丢角点");
+                Check(faces[0].NodeIndex == -1 && faces[0].MaterialIndex == -1,
+                    "S2: 未声明 o/g/usemtl 的面节点与材质索引应为 -1");
+            }
+
+            // ---------- UTF-8 中文路径与中文名称 ----------
+            string chinesePath = ObjFixture("obj_中文路径.obj");
+            ModelReadResult chinese = registry.Read(chinesePath);
+            Check(chinese.Success && chinese.Document != null &&
+                  chinese.Document.Hierarchy.Count == 2 &&
+                  chinese.Document.Hierarchy[0].Name == "中文对象" &&
+                  chinese.Document.Hierarchy[1].Name == "中文分组" &&
+                  chinese.Document.Hierarchy[1].ParentIndex == 0 &&
+                  chinese.Document.Materials.Count == 1 && chinese.Document.Materials[0].Name == "中文材质" &&
+                  chinese.Document.Meshes[0].Faces.Count == 1 &&
+                  chinese.Document.Meshes[0].Faces[0].NodeIndex == 1 &&
+                  chinese.Document.Meshes[0].Faces[0].MaterialIndex == 0 &&
+                  chinese.Document.Warnings.Count == 0,
+                "S2: UTF-8 中文路径、对象/分组/材质名称应无损解析");
+
+            // ---------- 未知指令：忽略但记录警告 ----------
+            ModelReadResult unknown = codec.Read(ObjFixture("obj_unknown_directives.obj"));
+            Check(unknown.Success && unknown.Document != null && unknown.Document.Meshes[0].Faces.Count == 1 &&
+                  unknown.Document.Warnings.Count == 4,
+                "S2: 未知指令不应阻止有效几何解析，且应按指令聚合为 4 条警告");
+            Check(unknown.Document != null && ContainsAll(string.Join("\n", unknown.Document.Warnings),
+                    "「s」", "共 2 行", "第 5 行", "「vp」", "「l」", "「custom_directive」"),
+                "S2: 未知指令警告应包含指令名、出现次数与首次行号");
+            Check(unknown.Report != null && unknown.Report.InspectionSupported && unknown.Report.WarningCount == 4 &&
+                  unknown.Report.ErrorCount == 0 && !unknown.Report.IsClean && CountIssuesWithCode(unknown.Report, "unsupported_directive") == 4,
+                "S2: 未知指令应在检测报告中以 4 条 unsupported_directive 警告呈现");
+
+            // ---------- 额外分量（不静默丢弃） ----------
+            ModelReadResult extras = codec.Read(ObjFixture("obj_unsupported_extras.obj"));
+            Check(extras.Success && extras.Document != null &&
+                  extras.Document.Meshes[0].Positions.Count == 3 &&
+                  extras.Document.Meshes[0].Positions[1].X == 1f && extras.Document.Meshes[0].Positions[1].Y == 0f &&
+                  extras.Document.Meshes[0].TexCoords.Count == 3 &&
+                  extras.Document.Meshes[0].TexCoords[0].X == 0.5f && extras.Document.Meshes[0].TexCoords[0].Y == 0f &&
+                  extras.Document.Meshes[0].TexCoords[1].X == 0.5f && extras.Document.Meshes[0].TexCoords[1].Y == 0.5f &&
+                  extras.Document.Meshes[0].Normals[0].Z == 1f,
+                "S2: 额外分量样例应保留 x/y/z、u/v 与 vn，并按默认规则补齐 vt 的 v=0");
+            Check(extras.Document != null && extras.Document.Warnings.Count == 4 &&
+                  ContainsAll(string.Join("\n", extras.Document.Warnings),
+                      "v 指令包含超过 3 个分量", "vt 指令仅包含 1 个分量", "vt 指令包含超过 2 个分量", "vn 指令包含超过 3 个数值") &&
+                  extras.Report != null && extras.Report.WarningCount == 4,
+                "S2: 被忽略的 w/顶点颜色/多余分量必须记录警告，不能静默丢弃");
+
+            // ---------- Inspect 正常与错误 ----------
+            ModelInspectionReport basicInspect = registry.Inspect(basicPath);
+            Check(basicInspect.InspectionSupported && basicInspect.ErrorCode == ModelErrorCode.None &&
+                  basicInspect.ErrorCount == 0 && basicInspect.WarningCount == 0 && basicInspect.InfoCount == 1 &&
+                  basicInspect.IsClean,
+                "S2: 基础 OBJ 的只读检测报告应支持检测且干净");
+
+            // ---------- 非法文件与错误数值 ----------
+            ExpectObjReadFailure(codec, "obj_empty.obj", ModelErrorCode.InvalidData, "为空");
+            ExpectObjReadFailure(codec, "obj_invalid_index_out_of_range.obj", ModelErrorCode.InvalidFormat, "第 4 行", "顶点索引", "越界");
+            ExpectObjReadFailure(codec, "obj_invalid_index_zero.obj", ModelErrorCode.InvalidFormat, "第 4 行", "索引 0 无效");
+            ExpectObjReadFailure(codec, "obj_invalid_negative_index.obj", ModelErrorCode.InvalidFormat, "第 3 行", "越界");
+            ExpectObjReadFailure(codec, "obj_invalid_missing_uv_target.obj", ModelErrorCode.InvalidFormat, "第 4 行", "纹理坐标索引", "越界");
+            ExpectObjReadFailure(codec, "obj_truncated_face.obj", ModelErrorCode.InvalidFormat, "第 8 行", "格式非法", "缺少法线索引");
+            ExpectObjReadFailure(codec, "obj_invalid_missing_component.obj", ModelErrorCode.InvalidFormat, "第 1 行", "至少需要 3 个数值");
+            ExpectObjReadFailure(codec, "obj_invalid_face_too_few.obj", ModelErrorCode.InvalidFormat, "第 3 行", "至少需要 3 个顶点");
+            ExpectObjReadFailure(codec, "obj_invalid_nan.obj", ModelErrorCode.InvalidFormat, "无效数值");
+            ExpectObjReadFailure(codec, "obj_invalid_infinity.obj", ModelErrorCode.InvalidFormat, "无效数值");
+            ExpectObjReadFailure(codec, "obj_invalid_number_format.obj", ModelErrorCode.InvalidFormat, "无效数值");
+
+            ModelInspectionReport invalidInspect = codec.Inspect(ObjFixture("obj_invalid_index_out_of_range.obj"));
+            Check(!invalidInspect.InspectionSupported && invalidInspect.ErrorCode == ModelErrorCode.InvalidFormat &&
+                  invalidInspect.HasErrors && !invalidInspect.IsClean && invalidInspect.Summary.Contains("越界"),
+                "S2: 非法索引文件的检测报告应标记检测失败并给出具体错误");
+            ModelInspectionReport missingInspect = codec.Inspect(ObjFixture("obj_not_exist.obj"));
+            Check(!missingInspect.InspectionSupported && missingInspect.ErrorCode == ModelErrorCode.FileNotFound &&
+                  missingInspect.HasErrors && missingInspect.Summary.Contains("不存在"),
+                "S2: 不存在文件的检测报告应返回 FileNotFound");
+            ModelInspectionReport blankInspect = codec.Inspect(" ");
+            Check(!blankInspect.InspectionSupported && blankInspect.ErrorCode == ModelErrorCode.InvalidPath,
+                "S2: 空白路径的检测报告应返回 InvalidPath");
+            ModelReadResult blankRead = codec.Read(" ");
+            Check(!blankRead.Success && blankRead.ErrorCode == ModelErrorCode.InvalidPath,
+                "S2: 空白路径读取应返回 InvalidPath");
+            ModelReadResult missingRead = codec.Read(ObjFixture("obj_not_exist.obj"));
+            Check(!missingRead.Success && missingRead.ErrorCode == ModelErrorCode.FileNotFound,
+                "S2: 不存在文件读取应返回 FileNotFound");
+            string objDir = Path.Combine(_dir, "obj");
+            ModelReadResult dirRead = codec.Read(objDir);
+            Check(!dirRead.Success && dirRead.ErrorCode == ModelErrorCode.InvalidPath,
+                "S2: 目录路径读取应返回 InvalidPath");
+
+            // ---------- 写入未实现（不声明能力，也不产生文件） ----------
+            string writeProbe = Path.Combine(Path.GetTempPath(), "obj-s2-write-probe-" + Guid.NewGuid().ToString("N") + ".obj");
+            ModelWriteResult directWrite = codec.Write(basicDoc, writeProbe, ModelWriteOptions.Default);
+            Check(!directWrite.Success && directWrite.ErrorCode == ModelErrorCode.UnsupportedCapability &&
+                  !File.Exists(writeProbe),
+                "S2: ObjModelCodec.Write 应返回 UnsupportedCapability 且不创建任何文件");
+            ModelWriteResult registryWrite = registry.Write(basicDoc, writeProbe);
+            Check(!registryWrite.Success && registryWrite.ErrorCode == ModelErrorCode.UnsupportedCapability &&
+                  !File.Exists(writeProbe),
+                "S2: 通过注册表写入 OBJ 应因未声明 Write 能力被拒绝且不创建文件");
+
+            // ---------- NodeIndex / MaterialLibraryReferences 增量字段校验 ----------
+            Check(Throws<ArgumentOutOfRangeException>(() =>
+                {
+                    var f = new ModelFace(new[] { 0, 1, 2 });
+                    f.NodeIndex = -2;
+                }),
+                "S2: ModelFace.NodeIndex 小于 -1 应抛出 ArgumentOutOfRangeException");
+
+            // ---------- 资源上限与编码错误（临时文件） ----------
+            string tempDir = Path.Combine(Path.GetTempPath(), "asset-repair-obj-s2-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                // 超长行
+                string longLinePath = Path.Combine(tempDir, "long_line.obj");
+                File.WriteAllText(longLinePath, "v 0 0 0\nv " + new string('1', ObjModelCodec.MaxLineLength + 16) + "\n", new UTF8Encoding(false));
+                ModelReadResult longLine = codec.Read(longLinePath);
+                Check(!longLine.Success && longLine.ErrorCode == ModelErrorCode.LimitExceeded &&
+                      longLine.Message.Contains("第 2 行") && longLine.Message.Contains("行长度超过解析上限"),
+                    "S2: 超过单行长度上限应返回 LimitExceeded 并指出行号，不能无限分配内存");
+
+                // 单面顶点数超限
+                string hugeFacePath = Path.Combine(tempDir, "huge_face.obj");
+                var faceLine = new StringBuilder("f");
+                for (int i = 0; i <= ObjModelCodec.MaxVerticesPerFace; i++)
+                {
+                    faceLine.Append(" 1");
+                }
+
+                File.WriteAllText(hugeFacePath, faceLine.ToString() + "\n", new UTF8Encoding(false));
+                ModelReadResult hugeFace = codec.Read(hugeFacePath);
+                Check(!hugeFace.Success && hugeFace.ErrorCode == ModelErrorCode.LimitExceeded &&
+                      hugeFace.Message.Contains("单面顶点数") && hugeFace.Message.Contains("超过解析上限"),
+                    "S2: 单面顶点数超过上限应返回 LimitExceeded（在索引解析前即阻止）");
+
+                // 文件大小超限（仅 SetLength，不实际写入 64MB 数据）
+                string hugeFile = Path.Combine(tempDir, "huge_file.obj");
+                using (var fs = new FileStream(hugeFile, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    fs.SetLength(ObjModelCodec.MaxFileSizeBytes + 1);
+                }
+
+                ModelReadResult hugeRead = codec.Read(hugeFile);
+                Check(!hugeRead.Success && hugeRead.ErrorCode == ModelErrorCode.LimitExceeded &&
+                      hugeRead.Message.Contains("文件过大") && hugeRead.Report != null &&
+                      hugeRead.Report.ErrorCode == ModelErrorCode.LimitExceeded,
+                    "S2: 超过文件大小上限应直接返回 LimitExceeded，不读取文件内容");
+
+                // 顶点数超限（生成 MaxVertexCount + 1 行）
+                string tooManyVertices = Path.Combine(tempDir, "too_many_vertices.obj");
+                using (var writer = new StreamWriter(tooManyVertices, false, new UTF8Encoding(false)))
+                {
+                    for (int i = 0; i <= ObjModelCodec.MaxVertexCount; i++)
+                    {
+                        writer.Write("v 0 0 0\n");
+                    }
+                }
+
+                ModelReadResult vertexLimit = codec.Read(tooManyVertices);
+                Check(!vertexLimit.Success && vertexLimit.ErrorCode == ModelErrorCode.LimitExceeded &&
+                      vertexLimit.Message.Contains("顶点数量超过解析上限"),
+                    "S2: 顶点数量超过上限应返回 LimitExceeded");
+
+                // 无效 UTF-8
+                string badUtf8 = Path.Combine(tempDir, "bad_utf8.obj");
+                File.WriteAllBytes(badUtf8, new byte[] { 0x76, 0x20, 0xFF, 0xFE, 0x0A });
+                ModelReadResult badEncoding = codec.Read(badUtf8);
+                Check(!badEncoding.Success && badEncoding.ErrorCode == ModelErrorCode.InvalidFormat &&
+                      badEncoding.Message.Contains("UTF-8"),
+                    "S2: 无效 UTF-8 字节序列应返回 InvalidFormat 并说明编码错误");
+
+                // 被独占占用
+                string lockedPath = Path.Combine(tempDir, "locked.obj");
+                File.WriteAllText(lockedPath, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", new UTF8Encoding(false));
+                using (var hold = new FileStream(lockedPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    ModelReadResult locked = codec.Read(lockedPath);
+                    Check(!locked.Success && locked.ErrorCode == ModelErrorCode.Unreadable,
+                        "S2: 被独占占用的 OBJ 应返回 Unreadable");
+                }
+            }
+            finally
+            {
+                try
+                {
+                    Directory.Delete(tempDir, true);
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning("[ReaderSelfTest] S2 临时目录清理失败：" + ex.Message);
+                }
+            }
+        }
+
+        private static void ExpectObjReadFailure(ObjModelCodec codec, string fixtureName, ModelErrorCode expectedCode, params string[] messageParts)
+        {
+            ModelReadResult result = codec.Read(ObjFixture(fixtureName));
+            Check(!result.Success && result.Document == null && result.ErrorCode == expectedCode &&
+                  ContainsAll(result.Message, messageParts),
+                $"S2: {fixtureName} 应失败（{expectedCode}）并包含预期说明：{string.Join("/", messageParts)}，实际：{result.ErrorCode} / {result.Message}");
+            Check(result.Report != null && !result.Report.InspectionSupported &&
+                  result.Report.ErrorCode == expectedCode && result.Report.HasErrors && !result.Report.IsClean,
+                $"S2: {fixtureName} 失败时应附带不可当作通过的检测报告");
+        }
+
+        private static bool ContainsAll(string text, params string[] parts)
+        {
+            if (text == null)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < parts.Length; i++)
+            {
+                if (!text.Contains(parts[i]))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool ContainsIssueCode(ModelInspectionReport report, string code)
+        {
+            if (report == null)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < report.Issues.Count; i++)
+            {
+                if (report.Issues[i].Code == code)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static int CountIssuesWithCode(ModelInspectionReport report, string code)
+        {
+            if (report == null)
+            {
+                return 0;
+            }
+
+            int count = 0;
+            for (int i = 0; i < report.Issues.Count; i++)
+            {
+                if (report.Issues[i].Code == code)
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+
+        private static bool SequenceEqual(int[] values, params int[] expected)
+        {
+            if (values == null || expected == null || values.Length != expected.Length)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < values.Length; i++)
+            {
+                if (values[i] != expected[i])
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static string ObjFixture(string fileName)
+        {
+            return Path.Combine(_dir, "obj", fileName);
         }
 
         private static bool Throws<TException>(Action action) where TException : Exception

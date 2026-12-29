@@ -38,6 +38,9 @@ namespace AssetRepairTool.Model
         /// <summary>待处理的数据为空或无效（例如导出时文档为空）。</summary>
         InvalidData,
 
+        /// <summary>超过解析器的资源上限（文件大小、行长度、顶点/面/节点/材质数量等）。</summary>
+        LimitExceeded,
+
         /// <summary>未预期异常（由注册表或编解码器兜底捕获）。</summary>
         UnexpectedError
     }

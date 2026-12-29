@@ -44,6 +44,9 @@ namespace AssetRepairTool.Model
         /// <summary>纹理引用列表。</summary>
         public List<ModelTexture> Textures { get; } = new List<ModelTexture>();
 
+        /// <summary>材质库引用列表（例如 OBJ 的 mtllib 文件名，按出现顺序保留；本原型不解析库文件内容）。</summary>
+        public List<string> MaterialLibraryReferences { get; } = new List<string>();
+
         /// <summary>读取阶段的非致命警告文本（致命问题通过 ModelReadResult / 检测报告表达）。</summary>
         public List<string> Warnings { get; } = new List<string>();
 
