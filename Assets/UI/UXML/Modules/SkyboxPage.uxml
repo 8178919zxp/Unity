@@ -1,0 +1,116 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements" xmlns:uie="UnityEditor.UIElements" editor-extension-mode="False">
+    <ui:ScrollView class="page-scroll">
+        <ui:VisualElement class="page-content">
+            <ui:VisualElement class="page-header">
+                <ui:VisualElement class="page-header__titles">
+                    <ui:Label text="天空盒处理" class="page-title" />
+                    <ui:Label text="管理六面体与全景天空盒素材，后续将提供接缝校正、面匹配与分辨率统一能力。" class="page-subtitle" />
+                </ui:VisualElement>
+                <ui:VisualElement class="page-header__actions">
+                    <ui:Label text="占位功能" class="phase-chip" />
+                    <ui:Button name="btn-import" text="＋ 导入天空盒文件" class="btn btn--primary" />
+                </ui:VisualElement>
+            </ui:VisualElement>
+
+            <ui:VisualElement class="page-grid">
+                <ui:VisualElement class="card card--list">
+                    <ui:VisualElement class="card__header">
+                        <ui:Label text="天空盒文件列表" class="card__title" />
+                        <ui:Label text="0 个文件" class="card__meta" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="format-hint">
+                        <ui:Label text="计划支持（占位）：六面贴图（PX / NX / PY / NY / PZ / NZ）或单张全景图 —— 当前版本尚未接入实际导入" class="format-hint__text" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="table-head">
+                        <ui:Label text="文件名" class="table-head__cell table-head__cell--name" />
+                        <ui:Label text="类型" class="table-head__cell table-head__cell--format" />
+                        <ui:Label text="分辨率" class="table-head__cell table-head__cell--size" />
+                        <ui:Label text="状态" class="table-head__cell table-head__cell--status" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="empty-state">
+                        <ui:VisualElement class="empty-state__badge">
+                            <ui:Label text="SKY" class="empty-state__badge-text" />
+                        </ui:VisualElement>
+                        <ui:Label text="尚未导入天空盒文件" class="empty-state__title" />
+                        <ui:Label text="当前阶段仅提供界面占位，点击“导入天空盒文件”不会读取真实文件。" class="empty-state__desc" />
+                    </ui:VisualElement>
+                </ui:VisualElement>
+
+                <ui:VisualElement class="card card--detail">
+                    <ui:VisualElement class="card__header">
+                        <ui:Label text="预览与信息" class="card__title" />
+                        <ui:Label text="未选择天空盒" class="card__meta" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="skybox-grid">
+                        <ui:VisualElement class="skybox-face">
+                            <ui:Label text="+X 右" class="skybox-face__label" />
+                            <ui:Label text="占位" class="skybox-face__hint" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="skybox-face">
+                            <ui:Label text="-X 左" class="skybox-face__label" />
+                            <ui:Label text="占位" class="skybox-face__hint" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="skybox-face">
+                            <ui:Label text="+Y 上" class="skybox-face__label" />
+                            <ui:Label text="占位" class="skybox-face__hint" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="skybox-face">
+                            <ui:Label text="-Y 下" class="skybox-face__label" />
+                            <ui:Label text="占位" class="skybox-face__hint" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="skybox-face">
+                            <ui:Label text="+Z 前" class="skybox-face__label" />
+                            <ui:Label text="占位" class="skybox-face__hint" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="skybox-face">
+                            <ui:Label text="-Z 后" class="skybox-face__label" />
+                            <ui:Label text="占位" class="skybox-face__hint" />
+                        </ui:VisualElement>
+                    </ui:VisualElement>
+                    <ui:VisualElement class="detail-list">
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="类型" class="detail-row__key" />
+                            <ui:Label text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="单面分辨率" class="detail-row__key" />
+                            <ui:Label text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="面数" class="detail-row__key" />
+                            <ui:Label text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="色彩空间" class="detail-row__key" />
+                            <ui:Label text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                    </ui:VisualElement>
+                </ui:VisualElement>
+            </ui:VisualElement>
+
+            <ui:VisualElement class="card card--actions">
+                <ui:VisualElement class="card__header">
+                    <ui:Label text="修复操作" class="card__title" />
+                    <ui:Label text="当前为界面占位，不会修改任何文件" class="card__meta" />
+                </ui:VisualElement>
+                <ui:VisualElement class="action-row">
+                    <ui:VisualElement class="action-item">
+                        <ui:Label text="贴图完整性检测" class="action-item__name" />
+                        <ui:Label text="检查六个面是否缺失、尺寸是否一致。" class="action-item__desc" />
+                        <ui:Button text="检测贴图完整性" class="btn btn--secondary js-placeholder-action" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="action-item">
+                        <ui:Label text="接缝校正" class="action-item__name" />
+                        <ui:Label text="检测并缓解天空盒边缘接缝问题。" class="action-item__desc" />
+                        <ui:Button text="执行接缝校正" class="btn btn--secondary js-placeholder-action" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="action-item action-item--last">
+                        <ui:Label text="分辨率统一" class="action-item__name" />
+                        <ui:Label text="将六个面统一到目标分辨率与格式。" class="action-item__desc" />
+                        <ui:Button text="统一面分辨率" class="btn btn--secondary js-placeholder-action" />
+                    </ui:VisualElement>
+                </ui:VisualElement>
+            </ui:VisualElement>
+        </ui:VisualElement>
+    </ui:ScrollView>
+</ui:UXML>

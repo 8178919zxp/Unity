@@ -1,0 +1,136 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements" xmlns:uie="UnityEditor.UIElements" editor-extension-mode="False">
+    <ui:ScrollView class="page-scroll">
+        <ui:VisualElement class="page-content">
+            <ui:VisualElement class="page-header">
+                <ui:VisualElement class="page-header__titles">
+                    <ui:Label text="音频处理" class="page-title" />
+                    <ui:Label text="管理音频素材，后续将提供音频完整性检测、截断修复与采样率统一能力。" class="page-subtitle" />
+                </ui:VisualElement>
+                <ui:VisualElement class="page-header__actions">
+                    <ui:Label text="占位功能" class="phase-chip" />
+                    <ui:Button name="btn-import" text="＋ 导入音频文件" class="btn btn--primary" />
+                </ui:VisualElement>
+            </ui:VisualElement>
+
+            <ui:VisualElement class="page-grid">
+                <ui:VisualElement class="card card--list">
+                    <ui:VisualElement class="card__header">
+                        <ui:Label text="音频文件列表" class="card__title" />
+                        <ui:Label text="0 个文件" class="card__meta" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="format-hint">
+                        <ui:Label text="计划支持格式（占位）：.wav · .mp3 · .ogg · .flac —— 当前版本尚未接入实际导入" class="format-hint__text" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="table-head">
+                        <ui:Label text="文件名" class="table-head__cell table-head__cell--name" />
+                        <ui:Label text="格式" class="table-head__cell table-head__cell--format" />
+                        <ui:Label text="时长" class="table-head__cell table-head__cell--size" />
+                        <ui:Label text="状态" class="table-head__cell table-head__cell--status" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="empty-state">
+                        <ui:VisualElement class="empty-state__badge">
+                            <ui:Label text="AUD" class="empty-state__badge-text" />
+                        </ui:VisualElement>
+                        <ui:Label text="尚未导入音频文件" class="empty-state__title" />
+                        <ui:Label text="当前阶段仅提供界面占位，点击“导入音频文件”不会读取真实文件。" class="empty-state__desc" />
+                    </ui:VisualElement>
+                </ui:VisualElement>
+
+                <ui:VisualElement class="card card--detail">
+                    <ui:VisualElement class="card__header">
+                        <ui:Label text="音频信息" class="card__title" />
+                        <ui:Label text="未选择素材" class="card__meta" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="waveform">
+                        <ui:VisualElement class="wave-bar wave-bar--1" />
+                        <ui:VisualElement class="wave-bar wave-bar--3" />
+                        <ui:VisualElement class="wave-bar wave-bar--5" />
+                        <ui:VisualElement class="wave-bar wave-bar--2" />
+                        <ui:VisualElement class="wave-bar wave-bar--4" />
+                        <ui:VisualElement class="wave-bar wave-bar--6" />
+                        <ui:VisualElement class="wave-bar wave-bar--3" />
+                        <ui:VisualElement class="wave-bar wave-bar--5" />
+                        <ui:VisualElement class="wave-bar wave-bar--2" />
+                        <ui:VisualElement class="wave-bar wave-bar--4" />
+                        <ui:VisualElement class="wave-bar wave-bar--1" />
+                        <ui:VisualElement class="wave-bar wave-bar--5" />
+                        <ui:VisualElement class="wave-bar wave-bar--3" />
+                        <ui:VisualElement class="wave-bar wave-bar--6" />
+                        <ui:VisualElement class="wave-bar wave-bar--2" />
+                        <ui:VisualElement class="wave-bar wave-bar--4" />
+                        <ui:VisualElement class="wave-bar wave-bar--3" />
+                        <ui:VisualElement class="wave-bar wave-bar--5" />
+                        <ui:VisualElement class="wave-bar wave-bar--1" />
+                        <ui:VisualElement class="wave-bar wave-bar--2" />
+                        <ui:VisualElement class="wave-bar wave-bar--4" />
+                        <ui:VisualElement class="wave-bar wave-bar--6" />
+                        <ui:VisualElement class="wave-bar wave-bar--3" />
+                        <ui:VisualElement class="wave-bar wave-bar--5" />
+                        <ui:VisualElement class="wave-bar wave-bar--2" />
+                        <ui:VisualElement class="wave-bar wave-bar--1" />
+                        <ui:VisualElement class="wave-bar wave-bar--4" />
+                        <ui:VisualElement class="wave-bar wave-bar--6" />
+                        <ui:VisualElement class="wave-bar wave-bar--3" />
+                        <ui:VisualElement class="wave-bar wave-bar--2" />
+                        <ui:VisualElement class="wave-bar wave-bar--5" />
+                        <ui:VisualElement class="wave-bar wave-bar--1" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="detail-list">
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="文件名" class="detail-row__key" />
+                            <ui:Label text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="格式 / 编码" class="detail-row__key" />
+                            <ui:Label text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="时长" class="detail-row__key" />
+                            <ui:Label text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="采样率 / 位深" class="detail-row__key" />
+                            <ui:Label text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="声道数" class="detail-row__key" />
+                            <ui:Label text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="峰值电平" class="detail-row__key" />
+                            <ui:Label text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="文件大小" class="detail-row__key" />
+                            <ui:Label text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                    </ui:VisualElement>
+                </ui:VisualElement>
+            </ui:VisualElement>
+
+            <ui:VisualElement class="card card--actions">
+                <ui:VisualElement class="card__header">
+                    <ui:Label text="修复操作" class="card__title" />
+                    <ui:Label text="当前为界面占位，不会修改任何文件" class="card__meta" />
+                </ui:VisualElement>
+                <ui:VisualElement class="action-row">
+                    <ui:VisualElement class="action-item">
+                        <ui:Label text="音频完整性检测" class="action-item__name" />
+                        <ui:Label text="检查文件头、数据块与时长是否异常。" class="action-item__desc" />
+                        <ui:Button text="检测音频完整性" class="btn btn--secondary js-placeholder-action" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="action-item">
+                        <ui:Label text="截断与损坏修复" class="action-item__name" />
+                        <ui:Label text="尝试恢复截断的音频数据与索引。" class="action-item__desc" />
+                        <ui:Button text="修复音频截断" class="btn btn--secondary js-placeholder-action" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="action-item action-item--last">
+                        <ui:Label text="采样率统一" class="action-item__name" />
+                        <ui:Label text="按目标采样率重新编码音频素材。" class="action-item__desc" />
+                        <ui:Button text="统一采样率" class="btn btn--secondary js-placeholder-action" />
+                    </ui:VisualElement>
+                </ui:VisualElement>
+            </ui:VisualElement>
+        </ui:VisualElement>
+    </ui:ScrollView>
+</ui:UXML>

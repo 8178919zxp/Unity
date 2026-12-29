@@ -1,0 +1,207 @@
+using System.Collections.Generic;
+using AssetRepairTool.Core;
+using AssetRepairTool.Logging;
+using AssetRepairTool.Modules;
+using UnityEngine;
+using UnityEngine.UIElements;
+
+namespace AssetRepairTool.UI
+{
+    /// <summary>
+    /// 主界面控制器：整个界面的入口（挂在 Main.unity 的 AssetRepairApp 对象上）。
+    /// 职责：创建日志服务、初始化导航/菜单/日志面板、实例化四个模块页面并负责页面切换。
+    /// 各子视图与模块的细节都不在这里实现，保持职责单一。
+    /// </summary>
+    [DisallowMultipleComponent]
+    public sealed class MainViewController : MonoBehaviour
+    {
+        [Header("界面资源（由编辑器脚本自动绑定）")]
+        [SerializeField] private UIDocument _uiDocument;
+        [SerializeField] private VisualTreeAsset _modelPageTemplate;
+        [SerializeField] private VisualTreeAsset _audioPageTemplate;
+        [SerializeField] private VisualTreeAsset _imagePageTemplate;
+        [SerializeField] private VisualTreeAsset _skyboxPageTemplate;
+
+        private readonly Dictionary<ModuleType, ModulePageController> _pages =
+            new Dictionary<ModuleType, ModulePageController>();
+
+        private LoggingService _logging;
+        private NavigationBar _navigation;
+        private LogPanelView _logPanel;
+        private TopMenuBar _topMenuBar;
+        private VisualElement _workspaceHost;
+        private ModulePageController _currentPage;
+        private bool _initialized;
+
+        /// <summary>日志服务，供后续扩展模块（如真实导入流程）写入操作日志。</summary>
+        public LoggingService Logging => _logging;
+
+        /// <summary>
+        /// 由编辑器配置脚本调用，为控制器绑定界面与四个模块的 UXML 模板。
+        /// 这样场景生成脚本无需依赖私有字段名。
+        /// </summary>
+        public void ConfigureReferences(
+            UIDocument uiDocument,
+            VisualTreeAsset modelPageTemplate,
+            VisualTreeAsset audioPageTemplate,
+            VisualTreeAsset imagePageTemplate,
+            VisualTreeAsset skyboxPageTemplate)
+        {
+            _uiDocument = uiDocument;
+            _modelPageTemplate = modelPageTemplate;
+            _audioPageTemplate = audioPageTemplate;
+            _imagePageTemplate = imagePageTemplate;
+            _skyboxPageTemplate = skyboxPageTemplate;
+        }
+
+        private void Awake()
+        {
+            if (_uiDocument == null)
+            {
+                _uiDocument = GetComponent<UIDocument>();
+            }
+        }
+
+        private void Start()
+        {
+            Initialize();
+        }
+
+        private void Initialize()
+        {
+            if (_initialized)
+            {
+                return;
+            }
+
+            if (_uiDocument == null || _uiDocument.rootVisualElement == null)
+            {
+                Debug.LogError("[MainViewController] 缺少 UIDocument 或界面尚未加载，无法初始化主界面。");
+                return;
+            }
+
+            VisualElement root = _uiDocument.rootVisualElement;
+
+            // 1. 数据层：日志服务不依赖任何界面元素。
+            _logging = new LoggingService();
+
+            // 2. 日志面板：订阅日志服务事件，负责日志的显示、滚动和清空。
+            var logPanelElement = root.Q<VisualElement>("log-panel");
+            if (logPanelElement == null)
+            {
+                Debug.LogError("[MainViewController] Main.uxml 中缺少 log-panel 节点。");
+                return;
+            }
+
+            _logPanel = new LogPanelView(logPanelElement, _logging);
+
+            // 3. 顶部菜单栏。
+            _topMenuBar = new TopMenuBar(root, _logging, ToggleLogPanel);
+
+            // 4. 左侧导航栏。
+            var sidebar = root.Q<VisualElement>("sidebar");
+            _navigation = new NavigationBar(sidebar);
+            _navigation.ModuleClicked += ShowModule;
+
+            // 5. 工作区与四个模块页面。
+            _workspaceHost = root.Q<VisualElement>("workspace-host");
+            if (_workspaceHost == null)
+            {
+                Debug.LogError("[MainViewController] Main.uxml 中缺少 workspace-host 节点。");
+                return;
+            }
+
+            CreatePages();
+            foreach (var page in _pages.Values)
+            {
+                page.Root.style.display = DisplayStyle.None;
+                _workspaceHost.Add(page.Root);
+                page.Initialize();
+            }
+
+            _initialized = true;
+
+            // 6. 启动日志与默认页面：先记录启动成功，再进入默认的 3D 模型模块。
+            _logging.Add("系统", $"软件启动成功 · {AppInfo.ProductName} {AppInfo.Version}", LogResult.Success);
+            ShowModule(ModuleType.Model3D);
+        }
+
+        private void CreatePages()
+        {
+            RegisterPage(new ModelPageController(_modelPageTemplate, _logging));
+            RegisterPage(new AudioPageController(_audioPageTemplate, _logging));
+            RegisterPage(new ImagePageController(_imagePageTemplate, _logging));
+            RegisterPage(new SkyboxPageController(_skyboxPageTemplate, _logging));
+        }
+
+        private void RegisterPage(ModulePageController page)
+        {
+            if (page.Root == null)
+            {
+                Debug.LogError($"[MainViewController] 模块 {page.ModuleType} 的页面模板未绑定，无法创建页面。");
+                return;
+            }
+
+            _pages[page.ModuleType] = page;
+        }
+
+        /// <summary>切换到指定模块页面，并记录一条导航日志。</summary>
+        public void ShowModule(ModuleType moduleType)
+        {
+            if (!_pages.TryGetValue(moduleType, out var page))
+            {
+                Debug.LogError($"[MainViewController] 未注册模块页面：{moduleType}");
+                return;
+            }
+
+            // 重复点击当前模块时不重复切换，也不重复写日志。
+            if (_currentPage == page)
+            {
+                return;
+            }
+
+            if (_currentPage != null)
+            {
+                _currentPage.Root.style.display = DisplayStyle.None;
+            }
+
+            _currentPage = page;
+            page.Root.style.display = DisplayStyle.Flex;
+            _navigation.SetSelected(moduleType);
+
+            // 以数字或字母开头的模块名（如 “3D 模型”）与“已进入”之间保留一个空格。
+            string separator = IsAsciiAlphanumericStart(page.ModuleName) ? " " : string.Empty;
+            _logging.Add("导航", $"已进入{separator}{page.ModuleName}模块", LogResult.Success);
+        }
+
+        private static bool IsAsciiAlphanumericStart(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+            {
+                return false;
+            }
+
+            char first = text[0];
+            return first < 128 && char.IsLetterOrDigit(first);
+        }
+
+        private bool ToggleLogPanel()
+        {
+            return _logPanel != null && _logPanel.ToggleVisible();
+        }
+
+        private void OnDestroy()
+        {
+            if (_navigation != null)
+            {
+                _navigation.ModuleClicked -= ShowModule;
+            }
+
+            if (_logPanel != null)
+            {
+                _logPanel.Dispose();
+                _logPanel = null;
+            }
+        }
+    }
+}

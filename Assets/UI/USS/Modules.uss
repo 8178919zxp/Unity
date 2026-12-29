@@ -1,0 +1,388 @@
+/* ==========================================================================
+   功能模块页面样式（3D 模型 / 音频处理 / 图片处理 / 天空盒处理）
+   ========================================================================== */
+
+.module-page {
+    flex-grow: 1;
+    width: 100%;
+    height: 100%;
+}
+
+.page-scroll {
+    flex-grow: 1;
+}
+
+.page-content {
+    padding: 14px 20px 14px 20px;
+}
+
+/* ------------------------------- 页面头部 ------------------------------- */
+
+.page-header {
+    flex-direction: row;
+    align-items: flex-start;
+    margin-bottom: 12px;
+}
+
+.page-header__titles {
+    flex-grow: 1;
+    flex-shrink: 1;
+    margin-right: 16px;
+}
+
+.page-title {
+    font-size: 20px;
+    -unity-font-style: bold;
+    color: #F2F5F9;
+}
+
+.page-subtitle {
+    margin-top: 5px;
+    font-size: 12px;
+    color: #8B96A6;
+    white-space: normal;
+}
+
+.page-header__actions {
+    flex-direction: row;
+    align-items: center;
+    flex-shrink: 0;
+}
+
+.phase-chip {
+    margin-right: 10px;
+    padding: 3px 8px;
+    font-size: 10px;
+    color: #D8B678;
+    background-color: rgba(224, 169, 74, 0.12);
+    border-width: 1px;
+    border-color: rgba(224, 169, 74, 0.35);
+    border-radius: 9px;
+}
+
+/* ------------------------------- 卡片布局 ------------------------------- */
+
+.page-grid {
+    flex-direction: row;
+    align-items: stretch;
+    min-height: 270px;
+    margin-bottom: 8px;
+}
+
+.card {
+    padding: 12px;
+    background-color: #1B1F25;
+    border-width: 1px;
+    border-color: #2A3038;
+    border-radius: 6px;
+}
+
+.card--list {
+    flex-grow: 1.25;
+    flex-basis: 0;
+    min-width: 0;
+    margin-right: 12px;
+}
+
+.card--detail {
+    flex-grow: 1;
+    flex-basis: 0;
+    min-width: 0;
+}
+
+.card__header {
+    flex-direction: row;
+    align-items: center;
+    margin-bottom: 10px;
+}
+
+.card__title {
+    font-size: 14px;
+    -unity-font-style: bold;
+    color: #E8EDF4;
+}
+
+.card__meta {
+    flex-grow: 1;
+    margin-left: 8px;
+    font-size: 11px;
+    color: #7E8998;
+}
+
+/* ------------------------------- 文件列表 ------------------------------- */
+
+.format-hint {
+    padding: 6px 10px;
+    margin-bottom: 8px;
+    background-color: #1F252D;
+    border-radius: 4px;
+}
+
+.format-hint__text {
+    font-size: 11px;
+    color: #9BA9BC;
+    white-space: normal;
+}
+
+.table-head {
+    height: 28px;
+    flex-direction: row;
+    align-items: center;
+    padding: 0 8px;
+    background-color: #20252C;
+    border-radius: 4px;
+}
+
+.table-head__cell {
+    font-size: 11px;
+    color: #7F8B9A;
+}
+
+.table-head__cell--name {
+    flex-grow: 1;
+}
+
+.table-head__cell--format {
+    width: 64px;
+    flex-shrink: 0;
+}
+
+.table-head__cell--size {
+    width: 76px;
+    flex-shrink: 0;
+}
+
+.table-head__cell--status {
+    width: 64px;
+    flex-shrink: 0;
+}
+
+.empty-state {
+    flex-grow: 1;
+    align-items: center;
+    justify-content: center;
+    padding: 16px 12px;
+}
+
+.empty-state__badge {
+    width: 44px;
+    height: 44px;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 10px;
+    background-color: #232B36;
+    border-width: 1px;
+    border-color: #344052;
+    border-radius: 8px;
+}
+
+.empty-state__badge-text {
+    font-size: 12px;
+    -unity-font-style: bold;
+    color: #6FA5EA;
+    letter-spacing: 0.4px;
+}
+
+.empty-state__title {
+    font-size: 13px;
+    -unity-font-style: bold;
+    color: #C6D0DD;
+}
+
+.empty-state__desc {
+    max-width: 360px;
+    margin-top: 5px;
+    font-size: 11px;
+    color: #778394;
+    white-space: normal;
+    -unity-text-align: middle-center;
+}
+
+/* ------------------------------- 详情列表 ------------------------------- */
+
+.detail-list {
+    flex-grow: 1;
+    margin-bottom: 10px;
+}
+
+.detail-row {
+    height: 26px;
+    flex-direction: row;
+    align-items: center;
+    border-bottom-width: 1px;
+    border-bottom-color: #232931;
+}
+
+.detail-row__key {
+    width: 112px;
+    flex-shrink: 0;
+    font-size: 12px;
+    color: #7E8998;
+}
+
+.detail-row__value {
+    flex-grow: 1;
+    font-size: 12px;
+    color: #C3CCD8;
+}
+
+.note-box {
+    padding: 8px 10px;
+    background-color: #1F252D;
+    border-left-width: 2px;
+    border-left-color: #3D7EDB;
+    border-radius: 4px;
+}
+
+.note-box__text {
+    font-size: 11px;
+    color: #92A0B3;
+    white-space: normal;
+}
+
+/* ------------------------------- 修复操作 ------------------------------- */
+
+.action-row {
+    flex-direction: row;
+}
+
+.action-item {
+    flex-grow: 1;
+    flex-basis: 0;
+    min-width: 0;
+    padding: 12px;
+    margin-right: 10px;
+    background-color: #1F242B;
+    border-width: 1px;
+    border-color: #29313B;
+    border-radius: 5px;
+}
+
+.action-item--last {
+    margin-right: 0;
+}
+
+.action-item__name {
+    font-size: 12px;
+    -unity-font-style: bold;
+    color: #DCE4EE;
+}
+
+.action-item__desc {
+    min-height: 26px;
+    margin-top: 4px;
+    margin-bottom: 8px;
+    font-size: 11px;
+    color: #7F8B9B;
+    white-space: normal;
+}
+
+.action-item .btn {
+    align-self: flex-start;
+    height: 28px;
+    padding: 0 12px;
+}
+
+/* ------------------------------- 音频波形占位 ------------------------------- */
+
+.waveform {
+    height: 46px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 10px;
+    margin-bottom: 8px;
+    background-color: #111419;
+    border-width: 1px;
+    border-color: #2C3440;
+    border-radius: 5px;
+}
+
+.wave-bar {
+    width: 3px;
+    border-radius: 2px;
+    background-color: #3E5878;
+}
+
+.wave-bar--1 { height: 8px; }
+.wave-bar--2 { height: 14px; }
+.wave-bar--3 { height: 22px; }
+.wave-bar--4 { height: 30px; }
+.wave-bar--5 { height: 38px; }
+.wave-bar--6 { height: 46px; }
+
+/* ------------------------------- 图片预览占位 ------------------------------- */
+
+.preview-box {
+    height: 116px;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 8px;
+    background-color: #111419;
+    border-width: 1px;
+    border-color: #2C3440;
+    border-radius: 5px;
+}
+
+.preview-box__badge {
+    width: 40px;
+    height: 40px;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 8px;
+    background-color: #1C2633;
+    border-width: 1px;
+    border-color: #2E4259;
+    border-radius: 8px;
+}
+
+.preview-box__badge-text {
+    font-size: 11px;
+    -unity-font-style: bold;
+    color: #6FA5EA;
+}
+
+.preview-box__title {
+    font-size: 12px;
+    -unity-font-style: bold;
+    color: #B8C4D4;
+}
+
+.preview-box__desc {
+    margin-top: 4px;
+    font-size: 11px;
+    color: #6F7B8B;
+}
+
+/* ------------------------------- 天空盒占位 ------------------------------- */
+
+.skybox-grid {
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    margin-bottom: 8px;
+}
+
+.skybox-face {
+    width: 32%;
+    height: 54px;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 6px;
+    background-color: #111419;
+    border-width: 1px;
+    border-color: #2C3440;
+    border-radius: 4px;
+}
+
+.skybox-face__label {
+    font-size: 12px;
+    -unity-font-style: bold;
+    color: #9FB2C8;
+}
+
+.skybox-face__hint {
+    margin-top: 2px;
+    font-size: 10px;
+    color: #5F6B7A;
+}

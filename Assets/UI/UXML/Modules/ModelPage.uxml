@@ -1,0 +1,105 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements" xmlns:uie="UnityEditor.UIElements" editor-extension-mode="False">
+    <ui:ScrollView class="page-scroll">
+        <ui:VisualElement class="page-content">
+            <ui:VisualElement class="page-header">
+                <ui:VisualElement class="page-header__titles">
+                    <ui:Label text="3D 模型处理" class="page-title" />
+                    <ui:Label text="管理 3D 模型及其动画资源，后续将提供完整性检测、材质修复与清理能力。" class="page-subtitle" />
+                </ui:VisualElement>
+                <ui:VisualElement class="page-header__actions">
+                    <ui:Label text="占位功能" class="phase-chip" />
+                    <ui:Button name="btn-import" text="＋ 导入模型文件" class="btn btn--primary" />
+                </ui:VisualElement>
+            </ui:VisualElement>
+
+            <ui:VisualElement class="page-grid">
+                <ui:VisualElement class="card card--list">
+                    <ui:VisualElement class="card__header">
+                        <ui:Label text="文件列表" class="card__title" />
+                        <ui:Label text="0 个文件" class="card__meta" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="format-hint">
+                        <ui:Label text="计划支持格式（占位）：.fbx · .obj · .glb · .dae —— 当前版本尚未接入实际导入" class="format-hint__text" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="table-head">
+                        <ui:Label text="文件名" class="table-head__cell table-head__cell--name" />
+                        <ui:Label text="格式" class="table-head__cell table-head__cell--format" />
+                        <ui:Label text="大小" class="table-head__cell table-head__cell--size" />
+                        <ui:Label text="状态" class="table-head__cell table-head__cell--status" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="empty-state">
+                        <ui:VisualElement class="empty-state__badge">
+                            <ui:Label text="3D" class="empty-state__badge-text" />
+                        </ui:VisualElement>
+                        <ui:Label text="尚未导入 3D 模型文件" class="empty-state__title" />
+                        <ui:Label text="当前阶段仅提供界面占位，点击“导入模型文件”不会读取真实文件。" class="empty-state__desc" />
+                    </ui:VisualElement>
+                </ui:VisualElement>
+
+                <ui:VisualElement class="card card--detail">
+                    <ui:VisualElement class="card__header">
+                        <ui:Label text="素材详情" class="card__title" />
+                        <ui:Label text="未选择素材" class="card__meta" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="detail-list">
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="文件名" class="detail-row__key" />
+                            <ui:Label text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="格式" class="detail-row__key" />
+                            <ui:Label text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="文件大小" class="detail-row__key" />
+                            <ui:Label text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="顶点 / 面数" class="detail-row__key" />
+                            <ui:Label text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="骨骼数量" class="detail-row__key" />
+                            <ui:Label text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="动画片段" class="detail-row__key" />
+                            <ui:Label text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="材质数量" class="detail-row__key" />
+                            <ui:Label text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                    </ui:VisualElement>
+                    <ui:VisualElement class="note-box">
+                        <ui:Label text="导入模型后，此处将显示网格、材质、骨骼与动画片段等结构信息。" class="note-box__text" />
+                    </ui:VisualElement>
+                </ui:VisualElement>
+            </ui:VisualElement>
+
+            <ui:VisualElement class="card card--actions">
+                <ui:VisualElement class="card__header">
+                    <ui:Label text="修复操作" class="card__title" />
+                    <ui:Label text="当前为界面占位，不会修改任何文件" class="card__meta" />
+                </ui:VisualElement>
+                <ui:VisualElement class="action-row">
+                    <ui:VisualElement class="action-item">
+                        <ui:Label text="模型完整性检测" class="action-item__name" />
+                        <ui:Label text="检查网格、法线与材质引用是否缺失。" class="action-item__desc" />
+                        <ui:Button text="检测模型完整性" class="btn btn--secondary js-placeholder-action" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="action-item">
+                        <ui:Label text="材质与贴图路径修复" class="action-item__name" />
+                        <ui:Label text="修复丢失的材质引用与贴图路径。" class="action-item__desc" />
+                        <ui:Button text="修复材质路径" class="btn btn--secondary js-placeholder-action" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="action-item action-item--last">
+                        <ui:Label text="动画数据清理" class="action-item__name" />
+                        <ui:Label text="移除无效动画曲线与冗余关键帧。" class="action-item__desc" />
+                        <ui:Button text="优化动画数据" class="btn btn--secondary js-placeholder-action" />
+                    </ui:VisualElement>
+                </ui:VisualElement>
+            </ui:VisualElement>
+        </ui:VisualElement>
+    </ui:ScrollView>
+</ui:UXML>
