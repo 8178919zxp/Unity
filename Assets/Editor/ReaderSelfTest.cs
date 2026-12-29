@@ -7,6 +7,7 @@ using AssetRepairTool.Import;
 using AssetRepairTool.Logging;
 using AssetRepairTool.Modules;
 using AssetRepairTool.Platform;
+using AssetRepairTool.Recheck;
 using AssetRepairTool.Services;
 using UnityEditor;
 using UnityEngine;
@@ -33,6 +34,7 @@ namespace AssetRepairTool.EditorTools
         private static readonly List<string> Failures = new List<string>();
         private static int _passed;
         private static string _dir;
+        private static string _wavBoundaryDir;
 
         public static void Run()
         {
@@ -50,6 +52,17 @@ namespace AssetRepairTool.EditorTools
                 throw new DirectoryNotFoundException("测试目录不存在：" + _dir);
             }
 
+            _wavBoundaryDir = Environment.GetEnvironmentVariable("ASSET_REPAIR_WAV_BOUNDARY_DIR");
+            if (string.IsNullOrWhiteSpace(_wavBoundaryDir))
+            {
+                _wavBoundaryDir = Path.Combine(_dir, "wav-boundary");
+            }
+
+            if (!Directory.Exists(_wavBoundaryDir))
+            {
+                throw new DirectoryNotFoundException("WAV 边界测试目录不存在：" + _wavBoundaryDir);
+            }
+
             var logging = new LoggingService();
             AssetInfoReaderRegistry registry = AssetInfoReaderRegistry.CreateDefault();
             IFilePicker picker = FilePickerFactory.Create();
@@ -60,12 +73,14 @@ namespace AssetRepairTool.EditorTools
 
                 TestModel(service, logging);
                 TestAudio(service, logging);
+                TestWavRiffBoundaries(service, logging);
                 TestImage(service, logging);
                 TestSkybox(service, logging);
                 TestPreviewPolicy(service, logging);
                 TestFormatsAndBatch(service, logging);
                 TestPickerIntegration(logging);
                 TestFileAccessAndReaderExceptions(logging);
+                TestFileRecheck();
 
                 Check(changedModules.Contains(ModuleType.Model3D), "Model3D 列表变更事件应被触发");
                 Check(changedModules.Contains(ModuleType.Audio), "Audio 列表变更事件应被触发");
@@ -265,6 +280,66 @@ namespace AssetRepairTool.EditorTools
                 $"{fileName}: 应失败且 Item=null，错误码 {expectedCode}，实际 {r.ErrorCode}");
             Check(HasLog(logging, logsBefore, LogResult.Error, messageContains), $"{fileName}: 应写入失败日志");
             Check(service.GetCount(ModuleType.Audio) == before, $"{fileName}: 失败不应新增记录");
+        }
+
+        // ------------------------------------------------------------------ WAV RIFF 边界（第四阶段准备）
+        private static void TestWavRiffBoundaries(AssetImportService service, LoggingService logging)
+        {
+            // 合法文件 + RIFF 外尾随垃圾/伪造巨大 chunk 头：不得影响有效解析
+            CheckWavBoundaryOk(service, "wav_valid_trailing_garbage_outside_riff.wav", 44100, 1, 16, 0.1d);
+            // 末尾奇数 data 块缺补齐字节（RIFF 正好结束于数据末尾）+ RIFF 外垃圾：保持原有容忍行为
+            CheckWavBoundaryOk(service, "wav_odd_nopad_trailing_outside_riff.wav", 8000, 1, 8, 21d / 8000d);
+            // 末尾奇数 data 块含补齐字节 + RIFF 外垃圾
+            CheckWavBoundaryOk(service, "wav_odd_padded_trailing_outside_riff.wav", 8000, 1, 8, 21d / 8000d);
+            // RIFF 内 data 之后含正常 LIST/INFO 块
+            CheckWavBoundaryOk(service, "wav_valid_list_after_data.wav", 44100, 1, 16, 0.1d);
+
+            // 畸形文件：任何越过 RIFF 声明边界的块/头都必须被拒绝，且不进入列表
+            CheckWavBoundaryFail(service, logging, "wav_data_crosses_riff_end.wav", "RIFF");
+            CheckWavBoundaryFail(service, logging, "wav_data_outside_riff.wav", "data");
+            CheckWavBoundaryFail(service, logging, "wav_partial_chunk_header_at_riff_end.wav", "chunk");
+            CheckWavBoundaryFail(service, logging, "wav_riff_size_too_small.wav", "RIFF");
+
+            Check(service.GetCount(ModuleType.Audio) == 0, "WavBoundary: 用例结束后音频列表应为 0 条");
+        }
+
+        private static void CheckWavBoundaryOk(
+            AssetImportService service, string fileName, int sampleRate, int channels, int bits, double expectedDuration)
+        {
+            AssetImportResult r = service.ImportPath(ModuleType.Audio, WavBoundaryFixture(fileName));
+            Check(r.Success && r.Item != null && r.Item.Status == AssetImportStatus.Ready,
+                $"{fileName}: RIFF 边界合法样例应 Ready 导入，实际 {r.ErrorCode} / {r.Message}");
+            var info = r.Item != null ? r.Item.Info as AudioAssetInfo : null;
+            Check(info != null && info.MetadataParsed && info.SampleRate == sampleRate && info.Channels == channels &&
+                  info.BitsPerSample == bits && info.DurationSeconds.HasValue &&
+                  Math.Abs(info.DurationSeconds.Value - expectedDuration) < 1e-4,
+                $"{fileName}: 参数/时长应与预期一致（{sampleRate}/{channels}/{bits}/{expectedDuration:F6}s）");
+
+            if (r.Item != null)
+            {
+                AssetItem removed = service.Remove(ModuleType.Audio, r.Item.Id);
+                Check(removed != null && removed.Id == r.Item.Id, $"{fileName}: 用例后应能移除列表记录");
+            }
+        }
+
+        private static void CheckWavBoundaryFail(
+            AssetImportService service, LoggingService logging, string fileName, string messageContains)
+        {
+            Check(service.GetCount(ModuleType.Audio) == 0, $"{fileName}: 失败用例开始前音频列表应为空");
+            int logsBefore = logging.Entries.Count;
+            AssetImportResult r = service.ImportPath(ModuleType.Audio, WavBoundaryFixture(fileName));
+            Check(!r.Success && r.Item == null && r.ErrorCode == ImportErrorCode.InvalidFileHeader,
+                $"{fileName}: 越界/畸形 RIFF 用例应返回 InvalidFileHeader 且不携带 Item，实际 {r.ErrorCode}");
+            Check(r.Message.Contains("RIFF") || r.Message.Contains(messageContains),
+                $"{fileName}: 错误信息应能说明边界问题，实际：{r.Message}");
+            Check(HasLog(logging, logsBefore, LogResult.Error, messageContains),
+                $"{fileName}: 应写入包含「{messageContains}」的失败日志");
+            Check(service.GetCount(ModuleType.Audio) == 0, $"{fileName}: 失败不应新增列表记录");
+        }
+
+        private static string WavBoundaryFixture(string fileName)
+        {
+            return Path.Combine(_wavBoundaryDir, fileName);
         }
 
         // ------------------------------------------------------------------ 图片
@@ -641,6 +716,139 @@ namespace AssetRepairTool.EditorTools
                 Check(service.GetCount(ModuleType.Model3D) == 0, "ReaderException: 失败不应留下任何列表记录");
                 Check(HasLog(logging, logsBefore, LogResult.Error, "读取文件信息时发生异常"),
                     "ReaderException: 应写入包含异常类型的失败日志");
+            }
+        }
+
+        // ------------------------------------------------------------------ 文件状态复检（第四阶段准备，独立组件不改导入流程）
+        private static void TestFileRecheck()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "asset-repair-recheck-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                IFileRecheckService recheck = new AssetFileRecheckService();
+                string file = Path.Combine(tempDir, "sample.fbx");
+                byte[] original = { 1, 2, 3, 4, 5, 6, 7, 8 };
+                File.WriteAllBytes(file, original);
+                DateTime baseTime = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+                File.SetLastWriteTimeUtc(file, baseTime);
+
+                Check(AssetFileSnapshots.TryCapture(file, false, out AssetFileSnapshot snap, out string captureError),
+                    "Recheck: 正常文件应能捕获快照，错误：" + captureError);
+                Check(snap != null && snap.FileSize == 8 && snap.Extension == ".fbx" && snap.FileName == "sample.fbx" &&
+                      !snap.HasContentHash && snap.HasLastWriteTime && Math.Abs((snap.LastWriteTimeUtc - baseTime).TotalSeconds) < 2,
+                    "Recheck: 快照字段应与文件一致（不含内容指纹）");
+
+                FileRecheckResult okNoHash = recheck.Recheck(snap);
+                Check(okNoHash.IsValid && okNoHash.Status == FileRecheckStatus.Ok &&
+                      !okNoHash.ContentHashVerified && !okNoHash.TimestampChanged && okNoHash.Message.Contains("文件状态正常"),
+                    "Recheck: 未变文件（无指纹快照）应返回 Ok 且注明未验证内容指纹");
+
+                Check(AssetFileSnapshots.TryCapture(file, true, out AssetFileSnapshot hashSnap, out captureError),
+                    "Recheck: 正常文件应能捕获带 SHA-256 的快照，错误：" + captureError);
+                Check(hashSnap != null && hashSnap.HasContentHash && hashSnap.ContentSha256.Length == 64,
+                    "Recheck: SHA-256 内容指纹应为 64 位十六进制字符串");
+
+                FileRecheckResult okHash = recheck.Recheck(hashSnap);
+                Check(okHash.IsValid && okHash.ContentHashVerified && !okHash.TimestampChanged,
+                    "Recheck: 未变文件（带指纹快照）应返回 Ok 且 ContentHashVerified=true");
+
+                // 同扩展名迁移路径：通过 currentPath 重载检查，可复用同一快照
+                string relocated = Path.Combine(tempDir, "relocated.fbx");
+                File.WriteAllBytes(relocated, original);
+                File.SetLastWriteTimeUtc(relocated, hashSnap.LastWriteTimeUtc);
+                FileRecheckResult relocatedResult = recheck.Recheck(relocated, hashSnap);
+                Check(relocatedResult.IsValid && relocatedResult.PathUsed == Path.GetFullPath(relocated),
+                    "Recheck: 同扩展名新路径应可复用快照并通过复检");
+
+                // 扩展名变化
+                string otherExtension = Path.Combine(tempDir, "other.png");
+                File.WriteAllBytes(otherExtension, new byte[8]);
+                FileRecheckResult extResult = recheck.Recheck(otherExtension, hashSnap);
+                Check(extResult.Status == FileRecheckStatus.ExtensionChanged && !extResult.IsValid &&
+                      extResult.Message.Contains(".fbx") && extResult.Message.Contains(".png"),
+                    "Recheck: 当前路径扩展名与快照不一致应返回 ExtensionChanged");
+
+                // 非法路径与非法快照
+                FileRecheckResult badPath = recheck.Recheck("bad\0path.fbx", hashSnap);
+                Check(badPath.Status == FileRecheckStatus.InvalidPath && !badPath.IsValid,
+                    "Recheck: 非法路径应返回 InvalidPath");
+                FileRecheckResult badSnapshot = recheck.Recheck(new AssetFileSnapshot(string.Empty, string.Empty, string.Empty, -1, default));
+                Check(badSnapshot.Status == FileRecheckStatus.InvalidSnapshot && !badSnapshot.IsValid,
+                    "Recheck: 空/负大小快照应返回 InvalidSnapshot");
+
+                // 路径变成目录
+                string folderWithImageExtension = Path.Combine(tempDir, "folder.png");
+                Directory.CreateDirectory(folderWithImageExtension);
+                var folderSnapshot = new AssetFileSnapshot(folderWithImageExtension, "folder.png", ".png", 8, baseTime);
+                FileRecheckResult folderResult = recheck.Recheck(folderSnapshot);
+                Check(folderResult.Status == FileRecheckStatus.NotAFile && !folderResult.IsValid && folderResult.Message.Contains("目录"),
+                    "Recheck: 原路径变为目录应返回 NotAFile");
+
+                // 文件不存在 / 路径不存在时捕获失败
+                string missingPath = Path.Combine(tempDir, "missing.fbx");
+                var missingSnapshot = new AssetFileSnapshot(missingPath, "missing.fbx", ".fbx", 8, baseTime);
+                FileRecheckResult missingResult = recheck.Recheck(missingSnapshot);
+                Check(missingResult.Status == FileRecheckStatus.Missing && !missingResult.IsValid && missingResult.Message.Contains("不存在"),
+                    "Recheck: 文件不存在应返回 Missing 并给出明确提示");
+                Check(!AssetFileSnapshots.TryCapture(missingPath, false, out _, out string missingError) && missingError.Contains("不存在"),
+                    "Recheck: 捕获不存在文件的快照应失败并说明原因");
+
+                // 大小变化
+                File.WriteAllBytes(file, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 });
+                FileRecheckResult sizeResult = recheck.Recheck(hashSnap);
+                Check(sizeResult.Status == FileRecheckStatus.SizeChanged && !sizeResult.IsValid &&
+                      sizeResult.ExpectedSize == 8 && sizeResult.ActualSize == 10 && sizeResult.Message.Contains("大小已变化"),
+                    "Recheck: 文件大小变化应返回 SizeChanged 并携带期望/实际大小");
+
+                // 大小相同、时间相同、内容变化：有指纹快照应判 Replaced
+                File.WriteAllBytes(file, new byte[] { 9, 9, 9, 9, 9, 9, 9, 9 });
+                File.SetLastWriteTimeUtc(file, hashSnap.LastWriteTimeUtc);
+                FileRecheckResult replacedResult = recheck.Recheck(hashSnap);
+                Check(replacedResult.Status == FileRecheckStatus.Replaced && !replacedResult.IsValid &&
+                      replacedResult.Message.Contains("内容指纹"),
+                    "Recheck: 同大小同时间但内容变化（有指纹）应返回 Replaced");
+
+                // 内容恢复、仅修改时间变化：有指纹快照应仍为 Ok（触碰）且 TimestampChanged=true
+                File.WriteAllBytes(file, original);
+                File.SetLastWriteTimeUtc(file, hashSnap.LastWriteTimeUtc.AddMinutes(5));
+                FileRecheckResult touchedResult = recheck.Recheck(hashSnap);
+                Check(touchedResult.IsValid && touchedResult.Status == FileRecheckStatus.Ok &&
+                      touchedResult.TimestampChanged && touchedResult.ContentHashVerified,
+                    "Recheck: 内容指纹一致但修改时间变化应返回 Ok + TimestampChanged");
+
+                // 无指纹快照：同大小但修改时间变化只能按启发式判 Replaced
+                File.SetLastWriteTimeUtc(file, snap.LastWriteTimeUtc.AddMinutes(5));
+                FileRecheckResult heuristicResult = recheck.Recheck(snap);
+                Check(heuristicResult.Status == FileRecheckStatus.Replaced && !heuristicResult.IsValid &&
+                      !heuristicResult.ContentHashVerified && heuristicResult.Message.Contains("修改时间"),
+                    "Recheck: 无指纹快照在修改时间变化时应返回 Replaced（启发式）");
+
+                // 无指纹快照：大小与修改时间一致 -> Ok，但说明未验证内容
+                File.SetLastWriteTimeUtc(file, snap.LastWriteTimeUtc);
+                FileRecheckResult okAgain = recheck.Recheck(snap);
+                Check(okAgain.IsValid && !okAgain.ContentHashVerified,
+                    "Recheck: 无指纹快照在大小/时间一致时应返回 Ok");
+
+                // 文件被独占占用：存在但不可读 -> Unreadable
+                using (var hold = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    FileRecheckResult lockedResult = recheck.Recheck(hashSnap);
+                    Check(lockedResult.Status == FileRecheckStatus.Unreadable && !lockedResult.IsValid &&
+                          lockedResult.Message.Contains("无法读取"),
+                        "Recheck: 被独占占用的文件应返回 Unreadable");
+                }
+            }
+            finally
+            {
+                try
+                {
+                    Directory.Delete(tempDir, true);
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning("[ReaderSelfTest] 复检临时目录清理失败：" + ex.Message);
+                }
             }
         }
 

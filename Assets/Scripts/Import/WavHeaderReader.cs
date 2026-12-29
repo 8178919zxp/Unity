@@ -86,6 +86,8 @@ namespace AssetRepairTool.Import
                         return WavHeaderResult.Fail(ImportErrorCode.InvalidFileHeader, "WAV RIFF 声明长度超出文件实际大小，文件可能被截断。");
                     }
 
+                    // RIFF 声明范围是解析的唯一有效边界：范围外的字节（尾随数据/垃圾）不参与 Chunk 解析。
+                    long scanEnd = riffEnd;
                     long offset = 12;
                     int chunkCount = 0;
                     bool fmtFound = false;
@@ -98,16 +100,16 @@ namespace AssetRepairTool.Import
                     int bitsPerSample = 0;
                     long dataSize = 0;
 
-                    while (offset < fileLength && !(fmtFound && dataFound))
+                    while (offset < scanEnd && !(fmtFound && dataFound))
                     {
                         if (++chunkCount > MaxChunks)
                         {
                             return WavHeaderResult.Fail(ImportErrorCode.InvalidFileHeader, "WAV chunk 数量异常（超过上限）。");
                         }
 
-                        if (fileLength - offset < 8)
+                        if (scanEnd - offset < 8)
                         {
-                            return WavHeaderResult.Fail(ImportErrorCode.InvalidFileHeader, "WAV chunk 头被截断。");
+                            return WavHeaderResult.Fail(ImportErrorCode.InvalidFileHeader, "WAV chunk 头被截断（超出 RIFF 声明范围）。");
                         }
 
                         stream.Position = offset;
@@ -116,11 +118,12 @@ namespace AssetRepairTool.Import
                         uint chunkSize = ReadU32Le(chunkHeader, 4);
                         long chunkDataOffset = offset + 8;
 
-                        if ((long)chunkSize > fileLength - chunkDataOffset)
+                        // 任何 Chunk 的数据都必须完整落在 RIFF 声明范围内，data 块同样不得越过 riffEnd。
+                        if ((long)chunkSize > scanEnd - chunkDataOffset)
                         {
                             return WavHeaderResult.Fail(
                                 ImportErrorCode.InvalidFileHeader,
-                                $"WAV「{SafeChunkId(chunkId)}」块声明长度超出文件末尾，文件可能被截断。");
+                                $"WAV「{SafeChunkId(chunkId)}」块声明长度超出 RIFF 声明范围，文件可能已损坏或截断。");
                         }
 
                         if (chunkId == "fmt ")
@@ -177,16 +180,16 @@ namespace AssetRepairTool.Import
 
                         long chunkEnd = chunkDataOffset + chunkSize;
                         long paddedEnd = chunkEnd + (chunkSize & 1u);
-                        if (paddedEnd > fileLength)
+                        if (paddedEnd > scanEnd)
                         {
-                            // 奇数长度块按规范应补齐 1 字节；若缺少末尾补齐字节但数据正好结束于文件末尾，予以容忍。
-                            if (chunkEnd == fileLength)
+                            // 奇数长度块按规范应补齐 1 字节；若缺少末尾补齐字节但数据正好结束于 RIFF 末尾，予以容忍。
+                            if (chunkEnd == scanEnd)
                             {
-                                offset = fileLength;
+                                offset = scanEnd;
                             }
                             else
                             {
-                                return WavHeaderResult.Fail(ImportErrorCode.InvalidFileHeader, "WAV 块补齐字节超出文件末尾，文件可能被截断。");
+                                return WavHeaderResult.Fail(ImportErrorCode.InvalidFileHeader, "WAV 块补齐字节超出 RIFF 声明范围，文件可能已损坏或截断。");
                             }
                         }
                         else
