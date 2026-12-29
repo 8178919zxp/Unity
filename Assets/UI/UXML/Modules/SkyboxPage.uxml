@@ -98,7 +98,7 @@
             <ui:VisualElement class="card card--actions">
                 <ui:VisualElement class="card__header">
                     <ui:Label text="修复操作" class="card__title" />
-                    <ui:Label text="当前为界面占位，不会修改任何文件" class="card__meta" />
+                    <ui:Label name="action-status" text="任务前自动复检原文件 · 当前为界面占位，不会修改任何文件" class="card__meta action-status" />
                 </ui:VisualElement>
                 <ui:VisualElement class="action-row">
                     <ui:VisualElement class="action-item">

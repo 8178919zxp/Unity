@@ -1,11 +1,13 @@
 using System;
 using AssetRepairTool.Core;
+using AssetRepairTool.Recheck;
 
 namespace AssetRepairTool.AssetData
 {
     /// <summary>
     /// 列表中的统一素材记录。只在导入成功后创建；Status 仅允许 Ready 或 Partial。
-    /// 类型专属信息保存在 Info（AssetInfo 派生对象）中。
+    /// 类型专属信息保存在 Info（AssetInfo 派生对象）中；
+    /// 导入时的文件状态快照保存在 FileSnapshot 中，供任务执行前复检原文件是否仍与导入时一致。
     /// </summary>
     public sealed class AssetItem
     {
@@ -19,7 +21,8 @@ namespace AssetRepairTool.AssetData
             AssetInfo info,
             DateTime? importedAt = null,
             string id = null,
-            string errorMessage = null)
+            string errorMessage = null,
+            AssetFileSnapshot fileSnapshot = null)
         {
             if (string.IsNullOrWhiteSpace(fileName))
             {
@@ -66,6 +69,7 @@ namespace AssetRepairTool.AssetData
             Status = status;
             Info = info;
             ErrorMessage = errorMessage ?? string.Empty;
+            FileSnapshot = fileSnapshot;
         }
 
         /// <summary>会话内唯一标识（GUID，32 位十六进制字符串）。</summary>
@@ -97,6 +101,15 @@ namespace AssetRepairTool.AssetData
 
         /// <summary>错误信息；成功导入的记录为空字符串（失败不会创建 AssetItem）。</summary>
         public string ErrorMessage { get; }
+
+        /// <summary>
+        /// 导入时记录的文件状态快照（路径、大小、修改时间与可选 SHA-256 内容指纹）。
+        /// 捕获失败时为 null，不影响导入成功；此后任务前复检会因缺少快照而阻止执行并提示重新导入。
+        /// </summary>
+        public AssetFileSnapshot FileSnapshot { get; }
+
+        /// <summary>是否记录了导入时的文件状态快照。</summary>
+        public bool HasFileSnapshot => FileSnapshot != null;
 
         /// <summary>格式显示名（来自 Info.FormatName）。</summary>
         public string FormatName => Info.FormatName;

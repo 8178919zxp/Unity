@@ -81,6 +81,7 @@ namespace AssetRepairTool.EditorTools
                 TestPickerIntegration(logging);
                 TestFileAccessAndReaderExceptions(logging);
                 TestFileRecheck();
+                TestTaskGateAndSnapshots(logging);
 
                 Check(changedModules.Contains(ModuleType.Model3D), "Model3D 列表变更事件应被触发");
                 Check(changedModules.Contains(ModuleType.Audio), "Audio 列表变更事件应被触发");
@@ -849,6 +850,367 @@ namespace AssetRepairTool.EditorTools
                 {
                     Debug.LogWarning("[ReaderSelfTest] 复检临时目录清理失败：" + ex.Message);
                 }
+            }
+        }
+
+        // ------------------------------------------------------------------ 第四阶段 S0：导入快照与统一任务门禁
+        private static void TestTaskGateAndSnapshots(LoggingService logging)
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "asset-repair-s0-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                // ---------- 快照策略单元校验 ----------
+                Check(AssetFileSnapshotPolicy.Default.MaxHashFileSizeBytes == 32L * 1024 * 1024,
+                    "S0: 默认快照策略上限应为 32 MB");
+                Check(AssetFileSnapshotPolicy.Default.ShouldComputeHash(1) &&
+                      AssetFileSnapshotPolicy.Default.ShouldComputeHash(AssetFileSnapshotPolicy.DefaultMaxHashFileSizeBytes),
+                    "S0: 默认策略对不超过 32 MB 的文件应计算内容指纹");
+                Check(!AssetFileSnapshotPolicy.Default.ShouldComputeHash(AssetFileSnapshotPolicy.DefaultMaxHashFileSizeBytes + 1) &&
+                      !AssetFileSnapshotPolicy.Default.ShouldComputeHash(0),
+                    "S0: 默认策略对超过 32 MB 或 0 字节文件不应计算内容指纹");
+                var tinyPolicy = new AssetFileSnapshotPolicy(4);
+                Check(tinyPolicy.ShouldComputeHash(4) && !tinyPolicy.ShouldComputeHash(5),
+                    "S0: 自定义策略应按字节上限判断是否计算内容指纹");
+                Check(!new AssetFileSnapshotPolicy(0).ShouldComputeHash(1),
+                    "S0: 上限为 0 表示导入时一律不计算内容指纹");
+                bool negativePolicyRejected = false;
+                try
+                {
+                    new AssetFileSnapshotPolicy(-1);
+                }
+                catch (ArgumentOutOfRangeException)
+                {
+                    negativePolicyRejected = true;
+                }
+
+                Check(negativePolicyRejected, "S0: 负数上限应被策略构造函数拒绝");
+
+                // ---------- 默认策略导入：快照字段与 AssetItem 一致 ----------
+                IFileRecheckService recheck = new AssetFileRecheckService();
+                var gate = new AssetTaskGate(logging, recheck);
+                AssetInfoReaderRegistry registry = AssetInfoReaderRegistry.CreateDefault();
+
+                string modelFile = Path.Combine(tempDir, "model.fbx");
+                string audioFile = Path.Combine(tempDir, "audio.wav");
+                string imageFile = Path.Combine(tempDir, "image.png");
+                string skyboxFile = Path.Combine(tempDir, "sky.png");
+                File.Copy(Fixture("model_sample.fbx"), modelFile);
+                File.Copy(Fixture("wav_pcm16_mono_44100.wav"), audioFile);
+                File.Copy(Fixture("img_png_640x360.png"), imageFile);
+                File.Copy(Fixture("skybox_face_test.png"), skyboxFile);
+
+                using (var service = new AssetImportService(
+                           logging,
+                           new StubFilePicker(_ => FilePickResult.Cancelled()),
+                           registry))
+                {
+                    AssetImportResult modelImport = service.ImportPath(ModuleType.Model3D, modelFile);
+                    AssetImportResult audioImport = service.ImportPath(ModuleType.Audio, audioFile);
+                    AssetImportResult imageImport = service.ImportPath(ModuleType.Image, imageFile);
+                    AssetImportResult skyboxImport = service.ImportPath(ModuleType.Skybox, skyboxFile);
+                    Check(modelImport.Success && audioImport.Success && imageImport.Success && skyboxImport.Success,
+                        "S0: 四个模块的样例文件均应成功导入");
+
+                    AssetItem modelItem = modelImport.Item;
+                    Check(modelItem != null && modelItem.FileSnapshot != null && modelItem.HasFileSnapshot,
+                        "S0: 导入成功后 AssetItem 应记录文件状态快照");
+                    Check(modelItem != null && modelItem.FileSnapshot.FullPath == modelItem.FullPath &&
+                          modelItem.FileSnapshot.FileName == modelItem.FileName &&
+                          modelItem.FileSnapshot.Extension == modelItem.Extension &&
+                          modelItem.FileSnapshot.FileSize == modelItem.FileSize,
+                        "S0: 快照的路径/文件名/扩展名/大小应与 AssetItem 一致");
+                    Check(modelItem != null && modelItem.FileSnapshot.HasContentHash &&
+                          modelItem.FileSnapshot.ContentSha256.Length == 64 &&
+                          modelItem.FileSnapshot.HasLastWriteTime,
+                        "S0: 默认策略下小文件快照应包含 SHA-256 与最后写入时间");
+                    Check(audioImport.Item != null && audioImport.Item.FileSnapshot != null &&
+                          imageImport.Item != null && imageImport.Item.FileSnapshot != null &&
+                          skyboxImport.Item != null && skyboxImport.Item.FileSnapshot != null,
+                        "S0: 音频/图片/天空盒导入也应记录快照");
+
+                    // 门禁通过：同一门禁服务四个模块均返回 Ok 且写成功日志
+                    int passLogsBefore = logging.Entries.Count;
+                    FileRecheckResult modelPass = gate.CheckBeforeTask(ModuleType.Model3D, modelItem, "检测模型完整性");
+                    FileRecheckResult audioPass = gate.CheckBeforeTask(ModuleType.Audio, audioImport.Item, "检测音频完整性");
+                    FileRecheckResult imagePass = gate.CheckBeforeTask(ModuleType.Image, imageImport.Item, "修复损坏图片");
+                    FileRecheckResult skyboxPass = gate.CheckBeforeTask(ModuleType.Skybox, skyboxImport.Item, "检测贴图完整性");
+                    Check(modelPass != null && modelPass.IsValid && modelPass.ContentHashVerified &&
+                          audioPass != null && audioPass.IsValid &&
+                          imagePass != null && imagePass.IsValid &&
+                          skyboxPass != null && skyboxPass.IsValid,
+                        "S0: 未改动文件的四模块任务前复检均应通过且校验内容指纹");
+                    Check(HasLog(logging, passLogsBefore, LogResult.Success, "文件状态复检通过") &&
+                          HasLog(logging, passLogsBefore, LogResult.Success, "SHA-256"),
+                        "S0: 复检通过应写入注明已校验 SHA-256 的成功日志");
+
+                    // 未选择素材：阻止
+                    int noSelBefore = logging.Entries.Count;
+                    FileRecheckResult noSel = gate.CheckBeforeTask(ModuleType.Model3D, null, "检测模型完整性");
+                    Check(noSel != null && !noSel.IsValid && noSel.Status == FileRecheckStatus.InvalidSnapshot &&
+                          noSel.Message.Contains("未选择素材"),
+                        "S0: 未选择素材时门禁应返回 InvalidSnapshot 并给出中文说明");
+                    Check(HasLog(logging, noSelBefore, LogResult.Warning, "未选择素材"),
+                        "S0: 未选择素材应写入提示日志");
+
+                    // ---------- 各状态阻止任务并写明确日志 ----------
+                    // 模型：文件被删除 → Missing
+                    File.Delete(modelFile);
+                    int logsBefore = logging.Entries.Count;
+                    FileRecheckResult missing = gate.CheckBeforeTask(ModuleType.Model3D, modelItem, "检测模型完整性");
+                    Check(missing != null && !missing.IsValid && missing.Status == FileRecheckStatus.Missing &&
+                          missing.Message.Contains("不存在"),
+                        "S0: 原文件被删除时门禁应返回 Missing 并给出中文说明");
+                    Check(HasLog(logging, logsBefore, LogResult.Error, "已阻止") &&
+                          HasLog(logging, logsBefore, LogResult.Error, "不存在"),
+                        "S0: 文件缺失阻止任务应写入包含原因的错误日志");
+                    Check(service.GetCount(ModuleType.Model3D) == 1 && !File.Exists(modelFile),
+                        "S0: 复检阻止任务不应改变列表记录，也不应重新创建文件");
+
+                    // 模型：恢复原文件后追加字节 → SizeChanged
+                    File.Copy(Fixture("model_sample.fbx"), modelFile, true);
+                    using (var append = new FileStream(modelFile, FileMode.Append, FileAccess.Write, FileShare.None))
+                    {
+                        append.WriteByte(0x5A);
+                    }
+
+                    logsBefore = logging.Entries.Count;
+                    FileRecheckResult sizeChanged = gate.CheckBeforeTask(ModuleType.Model3D, modelItem, "检测模型完整性");
+                    Check(sizeChanged != null && !sizeChanged.IsValid && sizeChanged.Status == FileRecheckStatus.SizeChanged &&
+                          sizeChanged.ExpectedSize == modelItem.FileSize &&
+                          sizeChanged.ActualSize == new FileInfo(modelFile).Length &&
+                          sizeChanged.Message.Contains("大小已变化"),
+                        "S0: 文件大小变化时门禁应返回 SizeChanged 并携带期望/实际大小");
+                    Check(HasLog(logging, logsBefore, LogResult.Error, "大小已变化"),
+                        "S0: 文件大小变化阻止任务应写入明确日志");
+
+                    // 模型：同大小同时间但内容变化 → Replaced（强判定依赖 SHA-256）
+                    byte[] originalModel = File.ReadAllBytes(Fixture("model_sample.fbx"));
+                    byte[] tampered = (byte[])originalModel.Clone();
+                    tampered[0] ^= 0xFF;
+                    File.WriteAllBytes(modelFile, tampered);
+                    File.SetLastWriteTimeUtc(modelFile, modelItem.FileSnapshot.LastWriteTimeUtc);
+                    logsBefore = logging.Entries.Count;
+                    FileRecheckResult replaced = gate.CheckBeforeTask(ModuleType.Model3D, modelItem, "修复材质路径");
+                    Check(replaced != null && !replaced.IsValid && replaced.Status == FileRecheckStatus.Replaced &&
+                          replaced.ContentHashVerified == false && replaced.Message.Contains("内容指纹"),
+                        "S0: 同大小同时间但内容变化时门禁应返回 Replaced");
+                    Check(HasLog(logging, logsBefore, LogResult.Error, "已阻止") &&
+                          HasLog(logging, logsBefore, LogResult.Error, "内容指纹"),
+                        "S0: 疑似替换阻止任务应写入明确日志");
+                    Check(service.GetCount(ModuleType.Model3D) == 1,
+                        "S0: 疑似替换阻止任务不应改变列表记录");
+
+                    // 音频：追加字节 → SizeChanged（复用同一门禁）
+                    using (var appendAudio = new FileStream(audioFile, FileMode.Append, FileAccess.Write, FileShare.None))
+                    {
+                        appendAudio.WriteByte(0x00);
+                    }
+
+                    logsBefore = logging.Entries.Count;
+                    FileRecheckResult audioSize = gate.CheckBeforeTask(ModuleType.Audio, audioImport.Item, "检测音频完整性");
+                    Check(audioSize != null && !audioSize.IsValid && audioSize.Status == FileRecheckStatus.SizeChanged &&
+                          HasLog(logging, logsBefore, LogResult.Error, "大小已变化"),
+                        "S0: 音频模块任务前复检应阻止大小变化并写入日志");
+
+                    // 图片：被独占占用 → Unreadable
+                    logsBefore = logging.Entries.Count;
+                    FileRecheckResult locked;
+                    using (var holdImage = new FileStream(imageFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                    {
+                        locked = gate.CheckBeforeTask(ModuleType.Image, imageImport.Item, "移除冗余元数据");
+                    }
+
+                    Check(locked != null && !locked.IsValid && locked.Status == FileRecheckStatus.Unreadable &&
+                          locked.Message.Contains("无法读取"),
+                        "S0: 原文件被占用时门禁应返回 Unreadable 并给出中文说明");
+                    Check(HasLog(logging, logsBefore, LogResult.Error, "已阻止") &&
+                          HasLog(logging, logsBefore, LogResult.Error, "无法读取"),
+                        "S0: 文件不可读阻止任务应写入明确日志");
+
+                    // 天空盒：构造扩展名与路径不一致的快照 → ExtensionChanged
+                    AssetFileSnapshot mismatchedSnapshot = new AssetFileSnapshot(
+                        skyboxFile,
+                        Path.GetFileName(skyboxFile),
+                        ".jpg",
+                        new FileInfo(skyboxFile).Length,
+                        File.GetLastWriteTimeUtc(skyboxFile),
+                        null);
+                    var mismatchedSkyboxItem = new AssetItem(
+                        ModuleType.Skybox,
+                        Path.GetFileName(skyboxFile),
+                        skyboxFile,
+                        ".png",
+                        new FileInfo(skyboxFile).Length,
+                        AssetImportStatus.Ready,
+                        new SkyboxAssetInfo("PNG"),
+                        fileSnapshot: mismatchedSnapshot);
+                    logsBefore = logging.Entries.Count;
+                    FileRecheckResult extensionChanged = gate.CheckBeforeTask(ModuleType.Skybox, mismatchedSkyboxItem, "执行接缝校正");
+                    Check(extensionChanged != null && !extensionChanged.IsValid &&
+                          extensionChanged.Status == FileRecheckStatus.ExtensionChanged &&
+                          extensionChanged.Message.Contains(".jpg") && extensionChanged.Message.Contains(".png"),
+                        "S0: 扩展名不一致时门禁应返回 ExtensionChanged 并说明导入/当前扩展名");
+                    Check(HasLog(logging, logsBefore, LogResult.Error, "已阻止") &&
+                          HasLog(logging, logsBefore, LogResult.Error, "扩展名"),
+                        "S0: 扩展名变化阻止任务应写入明确日志");
+
+                    // 天空盒：删除文件 → Missing
+                    File.Delete(skyboxFile);
+                    logsBefore = logging.Entries.Count;
+                    FileRecheckResult skyboxMissing = gate.CheckBeforeTask(ModuleType.Skybox, skyboxImport.Item, "统一面分辨率");
+                    Check(skyboxMissing != null && !skyboxMissing.IsValid &&
+                          skyboxMissing.Status == FileRecheckStatus.Missing &&
+                          HasLog(logging, logsBefore, LogResult.Error, "已阻止"),
+                        "S0: 天空盒文件缺失应被同一门禁阻止并写入日志");
+
+                    // 门禁只读：复检前后未改动文件内容（重新生成原文件后测试通过路径的哈希不变）
+                    File.WriteAllBytes(modelFile, originalModel);
+                    File.SetLastWriteTimeUtc(modelFile, modelItem.FileSnapshot.LastWriteTimeUtc);
+                    string beforeHash = AssetFileSnapshots.TryCapture(modelFile, true, out AssetFileSnapshot beforeSnap, out _)
+                        ? beforeSnap.ContentSha256
+                        : null;
+                    FileRecheckResult passAgain = gate.CheckBeforeTask(ModuleType.Model3D, modelItem, "检测模型完整性");
+                    string afterHash = AssetFileSnapshots.TryCapture(modelFile, true, out AssetFileSnapshot afterSnap, out _)
+                        ? afterSnap.ContentSha256
+                        : null;
+                    Check(passAgain != null && passAgain.IsValid && beforeHash != null && beforeHash == afterHash,
+                        "S0: 门禁复检只读，文件内容哈希在复检前后应一致");
+                }
+
+                // ---------- 无内容指纹（弱判定）快照 ----------
+                string weakFile = Path.Combine(tempDir, "weak.fbx");
+                File.Copy(Fixture("model_sample.fbx"), weakFile);
+                using (var weakService = new AssetImportService(
+                           logging,
+                           new StubFilePicker(_ => FilePickResult.Cancelled()),
+                           registry,
+                           new AssetFileSnapshotPolicy(4)))
+                {
+                    AssetImportResult weakImport = weakService.ImportPath(ModuleType.Model3D, weakFile);
+                    AssetItem weakItem = weakImport.Item;
+                    Check(weakImport.Success && weakItem != null && weakItem.FileSnapshot != null &&
+                          !weakItem.FileSnapshot.HasContentHash,
+                        "S0: 超过自定义哈希上限的文件应导入成功但快照不含内容指纹");
+                    int weakLogsBefore = logging.Entries.Count;
+                    FileRecheckResult weakPass = gate.CheckBeforeTask(ModuleType.Model3D, weakItem, "优化动画数据");
+                    Check(weakPass != null && weakPass.IsValid && !weakPass.ContentHashVerified &&
+                          weakPass.Message.Contains("未记录内容指纹"),
+                        "S0: 无内容指纹快照复检通过时应注明未验证内容指纹");
+                    Check(HasLog(logging, weakLogsBefore, LogResult.Success, "未记录内容指纹"),
+                        "S0: 弱判定复检通过日志应注明仅比对了大小与修改时间");
+                }
+
+                // ---------- 快照捕获失败不破坏导入 ----------
+                string deletingFile = Path.Combine(tempDir, "delete_after_read.fbx");
+                File.WriteAllBytes(deletingFile, new byte[] { 0x41, 0x42, 0x43, 0x44 });
+                var deletingRegistry = new AssetInfoReaderRegistry();
+                deletingRegistry.Register(ModuleType.Model3D, new DeletingModelReader());
+                using (var deletingService = new AssetImportService(
+                           logging,
+                           new StubFilePicker(_ => FilePickResult.Cancelled()),
+                           deletingRegistry))
+                {
+                    int deleteLogsBefore = logging.Entries.Count;
+                    AssetImportResult deleteImport = deletingService.ImportPath(ModuleType.Model3D, deletingFile);
+                    Check(deleteImport.Success && deleteImport.Item != null &&
+                          deletingService.GetCount(ModuleType.Model3D) == 1,
+                        "S0: 快照捕获失败不应破坏导入，记录仍应进入列表");
+                    Check(deleteImport.Item != null && deleteImport.Item.FileSnapshot == null &&
+                          !deleteImport.Item.HasFileSnapshot,
+                        "S0: 快照捕获失败时 AssetItem.FileSnapshot 应为 null");
+                    Check(HasLog(logging, deleteLogsBefore, LogResult.Warning, "未能记录文件状态快照"),
+                        "S0: 快照捕获失败应写入提示日志");
+                    FileRecheckResult noSnapshot = gate.CheckBeforeTask(ModuleType.Model3D, deleteImport.Item, "检测模型完整性");
+                    Check(noSnapshot != null && !noSnapshot.IsValid &&
+                          noSnapshot.Status == FileRecheckStatus.InvalidSnapshot &&
+                          noSnapshot.Message.Contains("未记录导入时的文件快照"),
+                        "S0: 缺少导入快照的素材在任务入口应被阻止并提示重新导入");
+                }
+            }
+            finally
+            {
+                try
+                {
+                    Directory.Delete(tempDir, true);
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning("[ReaderSelfTest] S0 临时目录清理失败：" + ex.Message);
+                }
+            }
+
+            // ---------- 门禁异常兜底 ----------
+            var modelFixture = Fixture("model_sample.fbx");
+            AssetFileSnapshots.TryCapture(modelFixture, false, out AssetFileSnapshot fixtureSnap, out _);
+            var fixtureItem = new AssetItem(
+                ModuleType.Model3D,
+                "model_sample.fbx",
+                modelFixture,
+                ".fbx",
+                new FileInfo(modelFixture).Length,
+                AssetImportStatus.Ready,
+                new ModelAssetInfo("FBX"),
+                fileSnapshot: fixtureSnap);
+
+            int throwLogsBefore = logging.Entries.Count;
+            var throwingGate = new AssetTaskGate(logging, new ThrowingRecheckService());
+            FileRecheckResult thrown = throwingGate.CheckBeforeTask(ModuleType.Model3D, fixtureItem, "检测模型完整性");
+            Check(thrown != null && !thrown.IsValid && thrown.Message.Contains("发生异常") &&
+                  HasLog(logging, throwLogsBefore, LogResult.Error, "已阻止"),
+                "S0: 复检服务抛出异常时门禁应兜底返回失败并写日志，不能向外抛出");
+
+            int nullLogsBefore = logging.Entries.Count;
+            var nullGate = new AssetTaskGate(logging, new NullRecheckService());
+            FileRecheckResult nullResult = nullGate.CheckBeforeTask(ModuleType.Model3D, fixtureItem, "检测模型完整性");
+            Check(nullResult != null && !nullResult.IsValid && nullResult.Message.Contains("未返回结果") &&
+                  HasLog(logging, nullLogsBefore, LogResult.Error, "未返回结果"),
+                "S0: 复检服务返回 null 时门禁应兜底返回失败并写日志");
+        }
+
+        private sealed class DeletingModelReader : IAssetInfoReader
+        {
+            public AssetInfoReadResult Read(ModuleType moduleType, string fullPath, AssetFormatInfo format)
+            {
+                try
+                {
+                    if (File.Exists(fullPath))
+                    {
+                        File.Delete(fullPath);
+                    }
+                }
+                catch (Exception)
+                {
+                    // 该读取器仅用于制造“读取成功后文件立刻消失”的竞态场景。
+                }
+
+                return AssetInfoReadResult.Ready(new ModelAssetInfo(format.DisplayName));
+            }
+        }
+
+        private sealed class ThrowingRecheckService : IFileRecheckService
+        {
+            public FileRecheckResult Recheck(AssetFileSnapshot expected)
+            {
+                throw new InvalidOperationException("selftest recheck failure");
+            }
+
+            public FileRecheckResult Recheck(string currentPath, AssetFileSnapshot expected)
+            {
+                throw new InvalidOperationException("selftest recheck failure");
+            }
+        }
+
+        private sealed class NullRecheckService : IFileRecheckService
+        {
+            public FileRecheckResult Recheck(AssetFileSnapshot expected)
+            {
+                return null;
+            }
+
+            public FileRecheckResult Recheck(string currentPath, AssetFileSnapshot expected)
+            {
+                return null;
             }
         }
 

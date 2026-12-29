@@ -19,8 +19,8 @@ namespace AssetRepairTool.Modules
         private readonly Label _previewTitle;
         private readonly Label _previewDesc;
 
-        public ImagePageController(VisualTreeAsset template, LoggingService logging, AssetImportService importService)
-            : base(ModuleType.Image, "图片处理", "图片处理", template, logging, importService)
+        public ImagePageController(VisualTreeAsset template, LoggingService logging, AssetImportService importService, AssetTaskGate taskGate)
+            : base(ModuleType.Image, "图片处理", "图片处理", template, logging, importService, taskGate)
         {
             _previewImage = Root.Q<Image>("preview-image");
             _previewPlaceholder = Root.Q<VisualElement>("preview-placeholder");

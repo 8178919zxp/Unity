@@ -9,8 +9,8 @@ namespace AssetRepairTool.Modules
     /// <summary>天空盒处理页面控制器：仅读取基础文件信息，不转换、不预览实际内容。</summary>
     public sealed class SkyboxPageController : ModulePageController
     {
-        public SkyboxPageController(VisualTreeAsset template, LoggingService logging, AssetImportService importService)
-            : base(ModuleType.Skybox, "天空盒处理", "天空盒处理", template, logging, importService)
+        public SkyboxPageController(VisualTreeAsset template, LoggingService logging, AssetImportService importService, AssetTaskGate taskGate)
+            : base(ModuleType.Skybox, "天空盒处理", "天空盒处理", template, logging, importService, taskGate)
         {
         }
 

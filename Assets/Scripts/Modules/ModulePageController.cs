@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using AssetRepairTool.AssetData;
 using AssetRepairTool.Core;
 using AssetRepairTool.Logging;
+using AssetRepairTool.Recheck;
 using AssetRepairTool.Services;
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -12,10 +13,18 @@ namespace AssetRepairTool.Modules
     /// <summary>
     /// 功能模块页面控制器的基类。
     /// 负责实例化 UXML 模板、接入 AssetImportService（导入/清空/移除/列表刷新）、
-    /// 维护当前选中素材，并把详情渲染委托给子类；修复操作按钮仍保持界面占位。
+    /// 维护当前选中素材，并把详情渲染委托给子类；
+    /// 修复操作按钮作为“任务入口”，点击时统一经过 AssetTaskGate 复检原文件状态，
+    /// 复检不通过会阻止任务并把原因显示在操作卡片标题栏与操作日志中。
     /// </summary>
     public abstract class ModulePageController : IDisposable
     {
+        private const string ActionStatusErrorClass = "action-status--error";
+        private const string ActionStatusOkClass = "action-status--ok";
+
+        private readonly AssetTaskGate _taskGate;
+        private readonly Label _actionStatus;
+        private readonly string _actionStatusDefaultText;
         private bool _initialized;
         private bool _disposed;
 
@@ -25,17 +34,30 @@ namespace AssetRepairTool.Modules
             string pageTitle,
             VisualTreeAsset template,
             LoggingService logging,
-            AssetImportService importService)
+            AssetImportService importService,
+            AssetTaskGate taskGate)
         {
             ModuleType = moduleType;
             ModuleName = moduleName;
             PageTitle = pageTitle;
             Logging = logging ?? throw new ArgumentNullException(nameof(logging));
             ImportService = importService ?? throw new ArgumentNullException(nameof(importService));
+            _taskGate = taskGate ?? throw new ArgumentNullException(nameof(taskGate));
 
             Root = template.Instantiate();
             Root.AddToClassList("module-page");
             ListView = new AssetListView(Root);
+
+            _actionStatus = Root.Q<Label>("action-status");
+            if (_actionStatus != null)
+            {
+                _actionStatusDefaultText = _actionStatus.text;
+            }
+            else
+            {
+                _actionStatusDefaultText = string.Empty;
+                Debug.LogError($"[{GetType().Name}] 页面模板中缺少 action-status 状态标签。");
+            }
         }
 
         /// <summary>模块类型，供主控制器建立页面映射。</summary>
@@ -90,7 +112,7 @@ namespace AssetRepairTool.Modules
             {
                 // 先用局部变量保存按钮文字，避免闭包捕获循环变量引发的问题。
                 string actionName = button.text;
-                button.clicked += () => OnPlaceholderAction(actionName);
+                button.clicked += () => OnTaskAction(actionName);
             }
 
             ListView.ItemSelected += OnListItemSelected;
@@ -101,6 +123,7 @@ namespace AssetRepairTool.Modules
             RefreshFromService();
             UpdateDetail(null);
             OnSelectedItemChanged(null);
+            ResetActionStatus();
         }
 
         /// <summary>页面切换到前台时调用（图片页可在此恢复预览）。</summary>
@@ -199,6 +222,7 @@ namespace AssetRepairTool.Modules
                 SelectedItem = null;
                 UpdateDetail(null);
                 OnSelectedItemChanged(null);
+                ResetActionStatus();
             }
 
             ListView.SetItems(items);
@@ -211,6 +235,7 @@ namespace AssetRepairTool.Modules
             ListView.SetSelected(item != null ? item.Id : null);
             UpdateDetail(item);
             OnSelectedItemChanged(item);
+            ResetActionStatus();
         }
 
         private static AssetItem FindById(IReadOnlyList<AssetItem> items, string id)
@@ -231,12 +256,68 @@ namespace AssetRepairTool.Modules
             return null;
         }
 
-        private void OnPlaceholderAction(string actionName)
+        /// <summary>
+        /// 四个模块统一的任务入口：先经 AssetTaskGate 只读复检原文件，未通过则阻止任务并在界面显示原因；
+        /// 通过后当前阶段仍只写占位日志（真实检测/修复/导出将在后续步骤接入）。
+        /// </summary>
+        private void OnTaskAction(string actionName)
         {
+            FileRecheckResult recheck = _taskGate.CheckBeforeTask(ModuleType, SelectedItem, actionName);
+            if (recheck == null || !recheck.IsValid)
+            {
+                string reason = recheck != null && !string.IsNullOrWhiteSpace(recheck.Message)
+                    ? recheck.Message
+                    : "文件状态复检未通过，任务已阻止。";
+                if (_actionStatus != null)
+                {
+                    // 未选择素材属于“任务未执行”，其余情况才是“复检未通过”。
+                    string prefix = SelectedItem == null ? "任务未执行" : "复检未通过";
+                    _actionStatus.text = $"{prefix}：{reason}";
+                    _actionStatus.tooltip = reason;
+                }
+
+                SetActionStatusModifier(ActionStatusErrorClass);
+                return;
+            }
+
+            if (_actionStatus != null)
+            {
+                _actionStatus.text = "文件状态复检通过 · 当前操作仍为占位，不会修改任何文件";
+                _actionStatus.tooltip = recheck.Message;
+            }
+
+            SetActionStatusModifier(ActionStatusOkClass);
             Logging.Add(
                 ModuleName,
                 $"「{actionName}」为界面占位操作，尚未接入实际处理逻辑",
                 LogResult.Placeholder);
+        }
+
+        private void ResetActionStatus()
+        {
+            if (_actionStatus == null)
+            {
+                return;
+            }
+
+            _actionStatus.text = _actionStatusDefaultText;
+            _actionStatus.tooltip = string.Empty;
+            SetActionStatusModifier(null);
+        }
+
+        private void SetActionStatusModifier(string modifierClass)
+        {
+            if (_actionStatus == null)
+            {
+                return;
+            }
+
+            _actionStatus.RemoveFromClassList(ActionStatusErrorClass);
+            _actionStatus.RemoveFromClassList(ActionStatusOkClass);
+            if (!string.IsNullOrEmpty(modifierClass))
+            {
+                _actionStatus.AddToClassList(modifierClass);
+            }
         }
 
         // -------------------------- 详情区文本辅助方法 --------------------------

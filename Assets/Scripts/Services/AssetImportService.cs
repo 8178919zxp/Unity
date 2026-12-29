@@ -7,6 +7,7 @@ using AssetRepairTool.Core;
 using AssetRepairTool.Import;
 using AssetRepairTool.Logging;
 using AssetRepairTool.Platform;
+using AssetRepairTool.Recheck;
 
 namespace AssetRepairTool.Services
 {
@@ -19,6 +20,7 @@ namespace AssetRepairTool.Services
         private readonly LoggingService _logging;
         private readonly IFilePicker _filePicker;
         private readonly AssetInfoReaderRegistry _readers;
+        private readonly AssetFileSnapshotPolicy _snapshotPolicy;
         private readonly Dictionary<ModuleType, AssetList> _lists = new Dictionary<ModuleType, AssetList>();
         private readonly Dictionary<ModuleType, Action> _listHandlers = new Dictionary<ModuleType, Action>();
         private bool _disposed;
@@ -26,11 +28,16 @@ namespace AssetRepairTool.Services
         /// <summary>任一模块的列表内容发生变化（新增 / 移除 / 清空）时触发，参数为模块类型。</summary>
         public event Action<ModuleType> ModuleListChanged;
 
-        public AssetImportService(LoggingService logging, IFilePicker filePicker, AssetInfoReaderRegistry readers)
+        public AssetImportService(
+            LoggingService logging,
+            IFilePicker filePicker,
+            AssetInfoReaderRegistry readers,
+            AssetFileSnapshotPolicy snapshotPolicy = null)
         {
             _logging = logging ?? throw new ArgumentNullException(nameof(logging));
             _filePicker = filePicker ?? throw new ArgumentNullException(nameof(filePicker));
             _readers = readers ?? throw new ArgumentNullException(nameof(readers));
+            _snapshotPolicy = snapshotPolicy ?? AssetFileSnapshotPolicy.Default;
 
             // 初始化四个模块各自的独立列表；切换页面不会丢失其他模块的记录。
             foreach (ModuleType moduleType in (ModuleType[])Enum.GetValues(typeof(ModuleType)))
@@ -267,7 +274,9 @@ namespace AssetRepairTool.Services
                 return AssetImportResult.Failed(errorCode, detail, readResult != null ? readResult.HResult : 0);
             }
 
-            // 7. 只有信息读取成功后才创建 AssetItem；失败路径不会走到这里
+            // 7. 只有信息读取成功后才创建 AssetItem；失败路径不会走到这里。
+            // 捕获导入时的文件状态快照（只读）。快照捕获失败不影响导入，只是后续任务无法通过复检。
+            AssetFileSnapshot fileSnapshot = TryCaptureImportSnapshot(fullPath, fileName, extension, fileSize, out string snapshotFailure);
             AssetImportStatus status = readResult.IsPartial ? AssetImportStatus.Partial : AssetImportStatus.Ready;
             AssetItem item;
             try
@@ -280,7 +289,8 @@ namespace AssetRepairTool.Services
                     fileSize,
                     status,
                     readResult.Info,
-                    DateTime.Now);
+                    DateTime.Now,
+                    fileSnapshot: fileSnapshot);
             }
             catch (Exception ex)
             {
@@ -307,11 +317,70 @@ namespace AssetRepairTool.Services
 
                 string suffix = string.IsNullOrWhiteSpace(note) ? string.Empty : $"（{note}）";
                 _logging.Add(moduleName, $"已导入「{item.FileName}」· {item.FormatName} · {item.SizeText}{suffix}", LogResult.Warning);
+                LogSnapshotMissIfNeeded(moduleName, item, snapshotFailure);
                 return AssetImportResult.Succeeded(item, note);
             }
 
             _logging.Add(moduleName, $"已导入「{item.FileName}」· {item.FormatName} · {item.SizeText}", LogResult.Success);
+            LogSnapshotMissIfNeeded(moduleName, item, snapshotFailure);
             return AssetImportResult.Succeeded(item);
+        }
+
+        /// <summary>
+        /// 捕获导入时的文件状态快照：只读打开文件，按快照策略决定是否计算 SHA-256。
+        /// 捕获失败或捕获期间文件状态与导入读取结果不一致时返回 null（不抛异常），由调用方决定如何记录。
+        /// </summary>
+        private AssetFileSnapshot TryCaptureImportSnapshot(
+            string fullPath,
+            string fileName,
+            string extension,
+            long fileSize,
+            out string failureReason)
+        {
+            failureReason = string.Empty;
+            bool computeHash = _snapshotPolicy.ShouldComputeHash(fileSize);
+
+            AssetFileSnapshot snapshot;
+            try
+            {
+                if (!AssetFileSnapshots.TryCapture(fullPath, computeHash, out snapshot, out string error))
+                {
+                    failureReason = string.IsNullOrWhiteSpace(error) ? "无法读取文件状态" : error;
+                    return null;
+                }
+            }
+            catch (Exception ex)
+            {
+                failureReason = $"捕获文件快照时发生异常：{ex.GetType().Name}: {ex.Message}";
+                return null;
+            }
+
+            string normalizedExtension = AssetFormatCatalog.NormalizeExtension(extension);
+            if (snapshot == null ||
+                !string.Equals(snapshot.FullPath, fullPath, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(snapshot.FileName, fileName, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(snapshot.Extension, normalizedExtension, StringComparison.OrdinalIgnoreCase) ||
+                snapshot.FileSize != fileSize)
+            {
+                failureReason = "捕获期间文件状态与导入读取结果不一致";
+                return null;
+            }
+
+            return snapshot;
+        }
+
+        private void LogSnapshotMissIfNeeded(string moduleName, AssetItem item, string failureReason)
+        {
+            if (item.FileSnapshot != null)
+            {
+                return;
+            }
+
+            string reason = string.IsNullOrWhiteSpace(failureReason) ? "原因未知" : failureReason;
+            _logging.Add(
+                moduleName,
+                $"提示：「{item.FileName}」导入成功，但未能记录文件状态快照（{reason}）；后续任务前复检将无法通过，需重新导入该文件。",
+                LogResult.Warning);
         }
 
         /// <summary>

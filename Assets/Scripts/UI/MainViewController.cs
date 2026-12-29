@@ -4,6 +4,7 @@ using AssetRepairTool.Import;
 using AssetRepairTool.Logging;
 using AssetRepairTool.Modules;
 using AssetRepairTool.Platform;
+using AssetRepairTool.Recheck;
 using AssetRepairTool.Services;
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -30,6 +31,7 @@ namespace AssetRepairTool.UI
 
         private LoggingService _logging;
         private AssetImportService _assetService;
+        private AssetTaskGate _taskGate;
         private NavigationBar _navigation;
         private LogPanelView _logPanel;
         private TopMenuBar _topMenuBar;
@@ -86,12 +88,14 @@ namespace AssetRepairTool.UI
 
             VisualElement root = _uiDocument.rootVisualElement;
 
-            // 1. 数据层：日志服务与素材导入服务（平台文件选择器 + 四类真实读取器），都不依赖界面元素。
+            // 1. 数据层：日志服务、素材导入服务（平台文件选择器 + 四类真实读取器）
+            //    与统一任务前文件状态复检门禁，都不依赖界面元素。
             _logging = new LoggingService();
             _assetService = new AssetImportService(
                 _logging,
                 FilePickerFactory.Create(),
                 AssetInfoReaderRegistry.CreateDefault());
+            _taskGate = new AssetTaskGate(_logging, new AssetFileRecheckService());
 
             // 2. 日志面板：订阅日志服务事件，负责日志的显示、滚动和清空。
             var logPanelElement = root.Q<VisualElement>("log-panel");
@@ -136,10 +140,10 @@ namespace AssetRepairTool.UI
 
         private void CreatePages()
         {
-            RegisterPage(new ModelPageController(_modelPageTemplate, _logging, _assetService));
-            RegisterPage(new AudioPageController(_audioPageTemplate, _logging, _assetService));
-            RegisterPage(new ImagePageController(_imagePageTemplate, _logging, _assetService));
-            RegisterPage(new SkyboxPageController(_skyboxPageTemplate, _logging, _assetService));
+            RegisterPage(new ModelPageController(_modelPageTemplate, _logging, _assetService, _taskGate));
+            RegisterPage(new AudioPageController(_audioPageTemplate, _logging, _assetService, _taskGate));
+            RegisterPage(new ImagePageController(_imagePageTemplate, _logging, _assetService, _taskGate));
+            RegisterPage(new SkyboxPageController(_skyboxPageTemplate, _logging, _assetService, _taskGate));
         }
 
         private void RegisterPage(ModulePageController page)

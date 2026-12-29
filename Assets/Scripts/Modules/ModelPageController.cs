@@ -9,8 +9,8 @@ namespace AssetRepairTool.Modules
     /// <summary>3D 模型处理页面控制器：真实导入基础信息，不解析模型结构。</summary>
     public sealed class ModelPageController : ModulePageController
     {
-        public ModelPageController(VisualTreeAsset template, LoggingService logging, AssetImportService importService)
-            : base(ModuleType.Model3D, "3D 模型", "3D 模型处理", template, logging, importService)
+        public ModelPageController(VisualTreeAsset template, LoggingService logging, AssetImportService importService, AssetTaskGate taskGate)
+            : base(ModuleType.Model3D, "3D 模型", "3D 模型处理", template, logging, importService, taskGate)
         {
         }
 

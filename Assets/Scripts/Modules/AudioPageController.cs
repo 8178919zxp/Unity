@@ -12,8 +12,8 @@ namespace AssetRepairTool.Modules
     /// </summary>
     public sealed class AudioPageController : ModulePageController
     {
-        public AudioPageController(VisualTreeAsset template, LoggingService logging, AssetImportService importService)
-            : base(ModuleType.Audio, "音频处理", "音频处理", template, logging, importService)
+        public AudioPageController(VisualTreeAsset template, LoggingService logging, AssetImportService importService, AssetTaskGate taskGate)
+            : base(ModuleType.Audio, "音频处理", "音频处理", template, logging, importService, taskGate)
         {
         }
 
