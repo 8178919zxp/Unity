@@ -22,6 +22,31 @@ namespace AssetRepairTool.Modules
         }
     }
 
+    /// <summary>图片预览资格判断结果（不访问磁盘，可独立测试）。</summary>
+    public sealed class ImagePreviewDecision
+    {
+        public bool CanPreview { get; }
+        public string Title { get; }
+        public string Description { get; }
+
+        private ImagePreviewDecision(bool canPreview, string title, string description)
+        {
+            CanPreview = canPreview;
+            Title = title ?? string.Empty;
+            Description = description ?? string.Empty;
+        }
+
+        public static ImagePreviewDecision Allow()
+        {
+            return new ImagePreviewDecision(true, string.Empty, string.Empty);
+        }
+
+        public static ImagePreviewDecision Deny(string title, string description)
+        {
+            return new ImagePreviewDecision(false, title, description);
+        }
+    }
+
     /// <summary>
     /// 图片预览加载器（仅图片页面使用，不从属通用列表视图）。
     /// 资源约束：
@@ -47,6 +72,47 @@ namespace AssetRepairTool.Modules
         public int ReleaseCount { get; private set; }
 
         /// <summary>
+        /// 根据素材记录判断是否允许加载预览。只做内存字段判断，不访问磁盘、不创建纹理。
+        /// </summary>
+        public static ImagePreviewDecision Evaluate(AssetItem item)
+        {
+            if (item == null)
+            {
+                return ImagePreviewDecision.Deny("图片预览占位区域", "导入并选择 PNG / JPG 后将在此显示预览");
+            }
+
+            var info = item.Info as ImageAssetInfo;
+            if (info == null)
+            {
+                return ImagePreviewDecision.Deny("暂无法预览", "缺少图片尺寸信息，不影响已导入的基础信息");
+            }
+
+            string extension = item.Extension;
+            if (extension != ".png" && extension != ".jpg" && extension != ".jpeg")
+            {
+                return ImagePreviewDecision.Deny(
+                    "暂不提供预览",
+                    $"{item.FormatName} 仅读取宽高信息，当前阶段不加载预览");
+            }
+
+            if (item.FileSize > MaxFileSizeBytes)
+            {
+                return ImagePreviewDecision.Deny(
+                    "已跳过预览",
+                    $"图片文件为 {item.SizeText}，超过 8 MB 预览上限");
+            }
+
+            if (info.PixelCount > MaxPixelCount)
+            {
+                return ImagePreviewDecision.Deny(
+                    "已跳过预览",
+                    $"像素总数 {info.PixelCount:N0} 超过 800 万上限");
+            }
+
+            return ImagePreviewDecision.Allow();
+        }
+
+        /// <summary>
         /// 为选中项加载预览。传 null 时仅释放旧纹理并返回默认占位说明。
         /// 该方法不会抛出异常，失败统一转换为占位提示。
         /// </summary>
@@ -55,44 +121,13 @@ namespace AssetRepairTool.Modules
             // 切换选中项 / 清空 / 移除前，先释放之前的纹理，保证同一时间最多一张。
             Release();
 
-            if (item == null)
+            ImagePreviewDecision decision = Evaluate(item);
+            if (!decision.CanPreview)
             {
-                return new ImagePreviewLoadResult(false, null, "图片预览占位区域", "导入并选择 PNG / JPG 后将在此显示预览");
+                return new ImagePreviewLoadResult(false, null, decision.Title, decision.Description);
             }
 
-            var info = item.Info as ImageAssetInfo;
-            if (info == null)
-            {
-                return new ImagePreviewLoadResult(false, null, "暂无法预览", "缺少图片尺寸信息，不影响已导入的基础信息");
-            }
-
-            string extension = item.Extension;
-            if (extension != ".png" && extension != ".jpg" && extension != ".jpeg")
-            {
-                return new ImagePreviewLoadResult(
-                    false,
-                    null,
-                    "暂不提供预览",
-                    $"{item.FormatName} 仅读取宽高信息，当前阶段不加载预览");
-            }
-
-            if (item.FileSize > MaxFileSizeBytes)
-            {
-                return new ImagePreviewLoadResult(
-                    false,
-                    null,
-                    "已跳过预览",
-                    $"图片文件为 {item.SizeText}，超过 8 MB 预览上限");
-            }
-
-            if (info.PixelCount > MaxPixelCount)
-            {
-                return new ImagePreviewLoadResult(
-                    false,
-                    null,
-                    "已跳过预览",
-                    $"像素总数 {info.PixelCount:N0} 超过 800 万上限");
-            }
+            var info = (ImageAssetInfo)item.Info;
 
             byte[] bytes;
             try

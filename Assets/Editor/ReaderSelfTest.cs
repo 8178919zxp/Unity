@@ -5,6 +5,7 @@ using AssetRepairTool.AssetData;
 using AssetRepairTool.Core;
 using AssetRepairTool.Import;
 using AssetRepairTool.Logging;
+using AssetRepairTool.Modules;
 using AssetRepairTool.Platform;
 using AssetRepairTool.Services;
 using UnityEditor;
@@ -13,9 +14,10 @@ using UnityEngine;
 namespace AssetRepairTool.EditorTools
 {
     /// <summary>
-    /// 第四步读取器与第三步服务逻辑的自动化自测（仅在编辑器中运行，不进入运行时构建）。
+    /// 第三阶段自动化自测（仅在编辑器中运行，不进入运行时构建）：
     /// 使用 testdata/phase3/readers 下的真实二进制文件验证信息读取、失败不入列表、
-    /// 去重、移除、清空与日志；结果写入 Editor 日志，并可通过环境变量导出 JSON。
+    /// 去重、移除、清空、日志、格式目录、图片预览资格策略与对话框结果处理。
+    /// 结果写入 Editor 日志，并可通过环境变量导出 JSON。
     /// </summary>
     public static class ReaderSelfTest
     {
@@ -60,6 +62,9 @@ namespace AssetRepairTool.EditorTools
                 TestAudio(service, logging);
                 TestImage(service, logging);
                 TestSkybox(service, logging);
+                TestPreviewPolicy(service, logging);
+                TestFormatsAndBatch(service, logging);
+                TestPickerIntegration(logging);
 
                 Check(changedModules.Contains(ModuleType.Model3D), "Model3D 列表变更事件应被触发");
                 Check(changedModules.Contains(ModuleType.Audio), "Audio 列表变更事件应被触发");
@@ -321,6 +326,259 @@ namespace AssetRepairTool.EditorTools
             Check(cleared == 1 && service.GetCount(ModuleType.Skybox) == 0, "天空盒: 清空应移除 1 条记录");
             Check(HasLog(logging, logsBefore, LogResult.Info, "未删除任何磁盘文件"), "天空盒: 清空日志应说明未删除磁盘文件");
             Check(File.Exists(Fixture("skybox_face_test.png")), "天空盒: 清空不得删除磁盘文件");
+        }
+
+        // ------------------------------------------------------------------ 图片预览资格（不访问磁盘）
+        private static void TestPreviewPolicy(AssetImportService service, LoggingService logging)
+        {
+            // 允许预览：合法 PNG / JPG
+            AssetImportResult png = service.ImportPath(ModuleType.Image, Fixture("img_png_640x360.png"));
+            ImagePreviewDecision pngDecision = ImagePreviewLoader.Evaluate(png.Item);
+            Check(png.Success && pngDecision.CanPreview, "Preview: 640x360 PNG 应允许预览");
+
+            AssetImportResult jpg = service.ImportPath(ModuleType.Image, Fixture("img_jpg_progressive.jpg"));
+            ImagePreviewDecision jpgDecision = ImagePreviewLoader.Evaluate(jpg.Item);
+            Check(jpg.Success && jpgDecision.CanPreview, "Preview: 800x600 JPG 应允许预览");
+
+            // 头部合法但完整像素无法解码的 PNG：资格判断只依赖头部信息，应允许尝试预览；
+            // 实际解码失败不影响导入，由界面预览区和 Player 日志验证。
+            AssetImportResult headerOnly = service.ImportPath(ModuleType.Image, Fixture("img_png_header_only_100x80.png"));
+            Check(headerOnly.Success && ImagePreviewLoader.Evaluate(headerOnly.Item).CanPreview,
+                "Preview: 100x80 头部合法 PNG 应允许尝试预览（解码失败不影响导入）");
+
+            // BMP：允许导入但不提供预览
+            AssetImportResult bmp = service.ImportPath(ModuleType.Image, Fixture("img_bmp_320x200.bmp"));
+            ImagePreviewDecision bmpDecision = ImagePreviewLoader.Evaluate(bmp.Item);
+            Check(bmp.Success && !bmpDecision.CanPreview && bmpDecision.Title == "暂不提供预览" &&
+                  bmpDecision.Description.Contains("BMP"),
+                "Preview: BMP 应跳过预览并明确提示格式限制");
+
+            // 像素总数超限：3000x3000 = 900 万 > 800 万
+            AssetImportResult bigPixels = service.ImportPath(ModuleType.Image, Fixture("img_png_3000x3000.png"));
+            ImagePreviewDecision pixelDecision = ImagePreviewLoader.Evaluate(bigPixels.Item);
+            Check(bigPixels.Success && bigPixels.Item.Info is ImageAssetInfo pixelInfo &&
+                  pixelInfo.Width == 3000 && pixelInfo.Height == 3000 && pixelInfo.PixelCount == 9_000_000L,
+                "Preview: 3000x3000 图片应成功导入且像素数为 9,000,000");
+            Check(!pixelDecision.CanPreview && pixelDecision.Title == "已跳过预览" &&
+                  pixelDecision.Description.Contains("800 万") && pixelDecision.Description.Contains("9,000,000"),
+                "Preview: 超过 800 万像素应跳过预览并给出明确提示");
+
+            // 文件大小超限：随机噪声 PNG 约 9.7 MB > 8 MB，但像素 324 万未超限
+            AssetImportResult bigFile = service.ImportPath(ModuleType.Image, Fixture("img_png_noise_1800.png"));
+            ImagePreviewDecision sizeDecision = ImagePreviewLoader.Evaluate(bigFile.Item);
+            Check(bigFile.Success && bigFile.Item.Info is ImageAssetInfo noiseInfo &&
+                  noiseInfo.Width == 1800 && noiseInfo.Height == 1800 && noiseInfo.PixelCount == 3_240_000L,
+                "Preview: 1800x1800 噪声 PNG 应成功导入且像素数未超限");
+            Check(bigFile.Item.FileSize > ImagePreviewLoader.MaxFileSizeBytes,
+                $"Preview: 噪声 PNG 文件应大于 8 MB，实际 {bigFile.Item.FileSize} 字节");
+            Check(!sizeDecision.CanPreview && sizeDecision.Title == "已跳过预览" &&
+                  sizeDecision.Description.Contains("8 MB"),
+                "Preview: 超过 8 MB 应跳过预览并给出明确提示");
+
+            // 空选中：返回占位说明
+            ImagePreviewDecision emptyDecision = ImagePreviewLoader.Evaluate(null);
+            Check(!emptyDecision.CanPreview && emptyDecision.Title == "图片预览占位区域",
+                "Preview: null 选中项应返回默认占位说明");
+
+            // 加载器在“不预览”路径下不得创建纹理（这些调用可在批处理编辑器中安全执行）
+            var loader = new ImagePreviewLoader();
+            ImagePreviewLoadResult bmpLoad = loader.Load(bmp.Item);
+            Check(!bmpLoad.HasTexture && bmpLoad.Texture == null && bmpLoad.Title == "暂不提供预览",
+                "Preview Loader: BMP 应返回占位且不创建纹理");
+            ImagePreviewLoadResult pixelLoad = loader.Load(bigPixels.Item);
+            Check(!pixelLoad.HasTexture && pixelLoad.Texture == null && pixelLoad.Title == "已跳过预览",
+                "Preview Loader: 超像素应返回占位且不创建纹理");
+            ImagePreviewLoadResult sizeLoad = loader.Load(bigFile.Item);
+            Check(!sizeLoad.HasTexture && sizeLoad.Texture == null && sizeLoad.Title == "已跳过预览",
+                "Preview Loader: 超大文件应返回占位且不创建纹理");
+            ImagePreviewLoadResult nullLoad = loader.Load(null);
+            Check(!nullLoad.HasTexture && nullLoad.Texture == null && nullLoad.Title == "图片预览占位区域",
+                "Preview Loader: null 应返回占位且不创建纹理");
+            Check(loader.CurrentTexture == null && loader.LoadSuccessCount == 0 && loader.ReleaseCount == 0,
+                "Preview Loader: 未加载纹理时应保持空状态且无释放计数");
+            Check(ImagePreviewLoader.MaxFileSizeBytes == 8L * 1024 * 1024 && ImagePreviewLoader.MaxPixelCount == 8_000_000L,
+                "Preview: 限额常量应为 8 MB / 800 万像素");
+
+            int logsBefore = logging.Entries.Count;
+            int cleared = service.Clear(ModuleType.Image);
+            Check(cleared == 6 && service.GetCount(ModuleType.Image) == 0, "Preview: 清理后图片列表应为 0 条");
+            Check(HasLog(logging, logsBefore, LogResult.Info, "未删除任何磁盘文件"), "Preview: 清空日志应说明未删除磁盘文件");
+        }
+
+        // ------------------------------------------------------------------ 格式目录与批量导入
+        private static void TestFormatsAndBatch(AssetImportService service, LoggingService logging)
+        {
+            Check(AssetFormatCatalog.NormalizeExtension("PNG") == ".png" &&
+                  AssetFormatCatalog.NormalizeExtension(".JpEg") == ".jpeg" &&
+                  AssetFormatCatalog.NormalizeExtension(null) == string.Empty,
+                "Format: 扩展名规范化应正确处理大小写与空值");
+
+            Check(AssetFormatCatalog.TryGetFormat(ModuleType.Model3D, "FBX", out AssetFormatInfo fbx) && fbx.DisplayName == "FBX" &&
+                  fbx.Pattern == "*.fbx",
+                "Format: 3D 模型应识别 FBX 且通配符为 *.fbx");
+            Check(AssetFormatCatalog.TryGetFormat(ModuleType.Audio, ".WAV", out AssetFormatInfo wav) && wav.DisplayName == "WAV",
+                "Format: 音频应识别 .WAV");
+            Check(AssetFormatCatalog.TryGetFormat(ModuleType.Image, ".jpg", out AssetFormatInfo jpg) && jpg.DisplayName == "JPG" &&
+                  AssetFormatCatalog.TryGetFormat(ModuleType.Image, "jpeg", out AssetFormatInfo jpeg) && jpeg.DisplayName == "JPG",
+                "Format: 图片应识别 .jpg / .jpeg 且显示名均为 JPG");
+            Check(AssetFormatCatalog.TryGetFormat(ModuleType.Skybox, ".bmp", out AssetFormatInfo skyBmp) && skyBmp.DisplayName == "BMP",
+                "Format: 天空盒应识别 .bmp");
+
+            Check(!AssetFormatCatalog.TryGetFormat(ModuleType.Model3D, ".txt", out _) &&
+                  !AssetFormatCatalog.TryGetFormat(ModuleType.Audio, ".fbx", out _) &&
+                  !AssetFormatCatalog.TryGetFormat(ModuleType.Image, ".gif", out _) &&
+                  !AssetFormatCatalog.TryGetFormat(ModuleType.Skybox, ".tga", out _),
+                "Format: 未支持扩展名不应被识别");
+
+            IReadOnlyList<FileFilter> filters = AssetFormatCatalog.BuildFileFilters(ModuleType.Image, includeAllFiles: true);
+            Check(filters.Count == 2 && filters[0].Description.Contains("*.png") && filters[0].Description.Contains("*.bmp") &&
+                  filters[1].Patterns.Count == 1 && filters[1].Patterns[0] == "*.*",
+                "Format: 图片模块对话框过滤器应包含支持格式与所有文件");
+
+            IReadOnlyList<AssetImportResult> batch = service.ImportPaths(ModuleType.Model3D, new[]
+            {
+                Fixture("model_sample.obj"),
+                Fixture("not_exist_batch.fbx"),
+                Fixture("model_sample.obj"),
+                Fixture("unsupported_note.txt")
+            });
+            Check(batch.Count == 4, "Batch: 应返回 4 条逐文件结果");
+            Check(batch[0].Success && batch[0].Item != null && batch[0].Item.FileName == "model_sample.obj" &&
+                  batch[0].Item.Info is ModelAssetInfo,
+                "Batch: 第 1 个合法文件应成功导入");
+            Check(!batch[1].Success && batch[1].ErrorCode == ImportErrorCode.FileNotFound && batch[1].Item == null,
+                "Batch: 第 2 个不存在文件应失败且不携带 Item");
+            Check(!batch[2].Success && batch[2].ErrorCode == ImportErrorCode.Duplicate && batch[2].Item == null,
+                "Batch: 第 3 个同批次重复文件应返回 Duplicate");
+            Check(!batch[3].Success && batch[3].ErrorCode == ImportErrorCode.UnsupportedFormat && batch[3].Item == null,
+                "Batch: 第 4 个不支持格式应返回 UnsupportedFormat");
+            Check(service.GetCount(ModuleType.Model3D) == 1, "Batch: 仅合法文件进入列表，列表应为 1 条");
+            service.Clear(ModuleType.Model3D);
+
+            // 同一文件允许分别导入不同模块的列表（去重仅在当前模块内生效）
+            AssetImportResult imageSame = service.ImportPath(ModuleType.Image, Fixture("skybox_face_test.png"));
+            AssetImportResult skyboxSame = service.ImportPath(ModuleType.Skybox, Fixture("skybox_face_test.png"));
+            Check(imageSame.Success && skyboxSame.Success, "CrossModule: 同一图片应允许分别导入图片与天空盒列表");
+            Check(service.GetCount(ModuleType.Image) == 1 && service.GetCount(ModuleType.Skybox) == 1,
+                "CrossModule: 两个模块列表应各自持有 1 条记录");
+            service.Clear(ModuleType.Image);
+            service.Clear(ModuleType.Skybox);
+            Check(service.GetCount(ModuleType.Image) == 0 && service.GetCount(ModuleType.Skybox) == 0,
+                "CrossModule: 清理后两个模块列表均应为空");
+        }
+
+        // ------------------------------------------------------------------ 文件选择器结果接入（使用桩实现，真实对话框已在第一步验证）
+        private static void TestPickerIntegration(LoggingService logging)
+        {
+            AssetInfoReaderRegistry registry = AssetInfoReaderRegistry.CreateDefault();
+
+            // 用户取消：属于正常信息，不改变列表
+            FilePickerRequest captured = null;
+            using (var service = new AssetImportService(
+                       logging,
+                       new StubFilePicker(request =>
+                       {
+                           captured = request;
+                           return FilePickResult.Cancelled();
+                       }),
+                       registry))
+            {
+                int logsBefore = logging.Entries.Count;
+                IReadOnlyList<AssetImportResult> results = service.ImportFromPicker(ModuleType.Model3D);
+                Check(results.Count == 1 && !results[0].Success && results[0].ErrorCode == ImportErrorCode.Cancelled &&
+                      results[0].Item == null,
+                    "PickerStub: 取消应返回 Cancelled 且不携带 Item");
+                Check(captured != null && captured.Title == "选择 3D 模型文件" && captured.AllowMultiple &&
+                      captured.Filters.Count == 2,
+                    "PickerStub: 请求应包含模块标题、多选与两个过滤器");
+                Check(captured != null && captured.Filters[0].Patterns.Count > 0 && captured.Filters[0].Patterns[0] == "*.fbx" &&
+                      captured.Filters[1].Patterns.Count == 1 && captured.Filters[1].Patterns[0] == "*.*",
+                    "PickerStub: 过滤器应包含模块格式与所有文件");
+                Check(service.GetCount(ModuleType.Model3D) == 0, "PickerStub: 取消不应改变列表");
+                Check(HasLog(logging, logsBefore, LogResult.Info, "已取消导入"), "PickerStub: 取消应写入提示日志");
+            }
+
+            // 平台不支持
+            using (var service = new AssetImportService(
+                       logging,
+                       new StubFilePicker(_ => FilePickResult.Unavailable("当前平台不支持本地文件对话框")),
+                       registry))
+            {
+                int logsBefore = logging.Entries.Count;
+                IReadOnlyList<AssetImportResult> results = service.ImportFromPicker(ModuleType.Audio);
+                Check(results.Count == 1 && !results[0].Success && results[0].ErrorCode == ImportErrorCode.PickerUnavailable &&
+                      results[0].Item == null,
+                    "PickerStub: 不支持平台应返回 PickerUnavailable");
+                Check(HasLog(logging, logsBefore, LogResult.Error, "当前平台不支持本地文件对话框"),
+                    "PickerStub: 不支持平台应写入失败日志");
+            }
+
+            // 对话框失败（带 HRESULT）
+            const int failedHr = unchecked((int)0x80004005);
+            using (var service = new AssetImportService(
+                       logging,
+                       new StubFilePicker(_ => FilePickResult.Failed("对话框返回失败", failedHr)),
+                       registry))
+            {
+                int logsBefore = logging.Entries.Count;
+                IReadOnlyList<AssetImportResult> results = service.ImportFromPicker(ModuleType.Image);
+                Check(results.Count == 1 && !results[0].Success && results[0].ErrorCode == ImportErrorCode.PickerFailed &&
+                      results[0].HResult == failedHr && results[0].Item == null,
+                    "PickerStub: 对话框失败应返回 PickerFailed 并保留 HRESULT");
+                Check(HasLog(logging, logsBefore, LogResult.Error, "对话框返回失败"), "PickerStub: 对话框失败应写入失败日志");
+            }
+
+            // 选择器抛出异常：服务应兜底为失败结果，不能让异常冒出
+            using (var service = new AssetImportService(
+                       logging,
+                       new StubFilePicker(_ => throw new InvalidOperationException("stub boom")),
+                       registry))
+            {
+                int logsBefore = logging.Entries.Count;
+                IReadOnlyList<AssetImportResult> results = service.ImportFromPicker(ModuleType.Model3D);
+                Check(results.Count == 1 && !results[0].Success && results[0].ErrorCode == ImportErrorCode.PickerFailed &&
+                      results[0].Item == null,
+                    "PickerStub: 选择器异常应兜底为 PickerFailed 且不向外抛出");
+                Check(HasLog(logging, logsBefore, LogResult.Error, "stub boom"), "PickerStub: 选择器异常应写入失败日志");
+            }
+
+            // 成功选择一组混合路径：逐个独立处理，合法的进入列表，失败的单独返回
+            using (var service = new AssetImportService(
+                       logging,
+                       new StubFilePicker(_ => FilePickResult.Success(new[]
+                       {
+                           Fixture("model_sample.obj"),
+                           Fixture("not_exist_picker.fbx"),
+                           Fixture("unsupported_note.txt")
+                       })),
+                       registry))
+            {
+                IReadOnlyList<AssetImportResult> results = service.ImportFromPicker(ModuleType.Model3D);
+                Check(results.Count == 3, "PickerStub: 批量结果应与选择数量一致");
+                Check(results[0].Success && results[0].Item != null && results[0].Item.FileName == "model_sample.obj",
+                    "PickerStub: 批量中合法文件应成功导入");
+                Check(!results[1].Success && results[1].ErrorCode == ImportErrorCode.FileNotFound && results[1].Item == null,
+                    "PickerStub: 批量中不存在文件应单独失败");
+                Check(!results[2].Success && results[2].ErrorCode == ImportErrorCode.UnsupportedFormat && results[2].Item == null,
+                    "PickerStub: 批量中不支持格式应单独失败");
+                Check(service.GetCount(ModuleType.Model3D) == 1, "PickerStub: 仅合法文件进入列表");
+                Check(service.Clear(ModuleType.Model3D) == 1, "PickerStub: 测试结束清理 1 条记录");
+            }
+        }
+
+        private sealed class StubFilePicker : IFilePicker
+        {
+            private readonly Func<FilePickerRequest, FilePickResult> _handler;
+
+            public StubFilePicker(Func<FilePickerRequest, FilePickResult> handler)
+            {
+                _handler = handler;
+            }
+
+            public FilePickResult PickFiles(FilePickerRequest request)
+            {
+                return _handler(request);
+            }
         }
 
         // ------------------------------------------------------------------ 工具

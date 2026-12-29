@@ -1,0 +1,29 @@
+{
+    "mode": "multi",
+    "allowMultiple": true,
+    "title": "FilePicker Probe - Multi",
+    "initialDirectory": "D:\\WorkBuddyprojects\\Unity_project\\testdata\\phase3\\picker\\中文 目录 测试",
+    "pickerType": "WindowsFilePicker",
+    "status": "Success",
+    "hresult": 0,
+    "count": 4,
+    "paths": [
+        "D:\\WorkBuddyprojects\\Unity_project\\testdata\\phase3\\picker\\中文 目录 测试\\plain space.txt",
+        "D:\\WorkBuddyprojects\\Unity_project\\testdata\\phase3\\picker\\中文 目录 测试\\测试 图片.png",
+        "D:\\WorkBuddyprojects\\Unity_project\\testdata\\phase3\\picker\\中文 目录 测试\\音频 样本.wav",
+        "D:\\WorkBuddyprojects\\Unity_project\\testdata\\phase3\\picker\\中文 目录 测试\\中文 模型.fbx"
+    ],
+    "exists": [
+        true,
+        true,
+        true,
+        true
+    ],
+    "errorMessage": "",
+    "diagnostics": "CoInitializeEx=0x00000001; CoUninitialize=called; Show=0x00000000; SetOptions=ok; SetFileTypes=ok; COM objects created=7, released=7; ownerHwnd=0x9003C2",
+    "durationMs": 3470,
+    "unityVersion": "6000.3.31f1",
+    "platform": "WindowsPlayer",
+    "isEditor": false,
+    "isPlaying": true
+}
