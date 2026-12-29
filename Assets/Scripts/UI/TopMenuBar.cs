@@ -71,8 +71,8 @@ namespace AssetRepairTool.UI
             {
                 new MenuItemModel
                 {
-                    Label = "导入素材（占位）",
-                    OnClick = () => _logging.Add("文件", "「导入素材」为界面占位操作，请在左侧选择模块后使用页面内的导入按钮", LogResult.Placeholder)
+                    Label = "导入素材",
+                    OnClick = () => _logging.Add("文件", "请先选择左侧对应模块，再点击页面右上角的导入按钮选择本地文件。", LogResult.Info)
                 },
                 new MenuItemModel
                 {

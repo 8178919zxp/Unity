@@ -1,7 +1,10 @@
 using System.Collections.Generic;
 using AssetRepairTool.Core;
+using AssetRepairTool.Import;
 using AssetRepairTool.Logging;
 using AssetRepairTool.Modules;
+using AssetRepairTool.Platform;
+using AssetRepairTool.Services;
 using UnityEngine;
 using UnityEngine.UIElements;
 
@@ -26,6 +29,7 @@ namespace AssetRepairTool.UI
             new Dictionary<ModuleType, ModulePageController>();
 
         private LoggingService _logging;
+        private AssetImportService _assetService;
         private NavigationBar _navigation;
         private LogPanelView _logPanel;
         private TopMenuBar _topMenuBar;
@@ -82,8 +86,12 @@ namespace AssetRepairTool.UI
 
             VisualElement root = _uiDocument.rootVisualElement;
 
-            // 1. 数据层：日志服务不依赖任何界面元素。
+            // 1. 数据层：日志服务与素材导入服务（平台文件选择器 + 四类真实读取器），都不依赖界面元素。
             _logging = new LoggingService();
+            _assetService = new AssetImportService(
+                _logging,
+                FilePickerFactory.Create(),
+                AssetInfoReaderRegistry.CreateDefault());
 
             // 2. 日志面板：订阅日志服务事件，负责日志的显示、滚动和清空。
             var logPanelElement = root.Q<VisualElement>("log-panel");
@@ -128,10 +136,10 @@ namespace AssetRepairTool.UI
 
         private void CreatePages()
         {
-            RegisterPage(new ModelPageController(_modelPageTemplate, _logging));
-            RegisterPage(new AudioPageController(_audioPageTemplate, _logging));
-            RegisterPage(new ImagePageController(_imagePageTemplate, _logging));
-            RegisterPage(new SkyboxPageController(_skyboxPageTemplate, _logging));
+            RegisterPage(new ModelPageController(_modelPageTemplate, _logging, _assetService));
+            RegisterPage(new AudioPageController(_audioPageTemplate, _logging, _assetService));
+            RegisterPage(new ImagePageController(_imagePageTemplate, _logging, _assetService));
+            RegisterPage(new SkyboxPageController(_skyboxPageTemplate, _logging, _assetService));
         }
 
         private void RegisterPage(ModulePageController page)
@@ -162,12 +170,14 @@ namespace AssetRepairTool.UI
 
             if (_currentPage != null)
             {
+                _currentPage.OnDeactivated();
                 _currentPage.Root.style.display = DisplayStyle.None;
             }
 
             _currentPage = page;
             page.Root.style.display = DisplayStyle.Flex;
             _navigation.SetSelected(moduleType);
+            page.OnActivated();
 
             // 以数字或字母开头的模块名（如 “3D 模型”）与“已进入”之间保留一个空格。
             string separator = IsAsciiAlphanumericStart(page.ModuleName) ? " " : string.Empty;
@@ -195,6 +205,20 @@ namespace AssetRepairTool.UI
             if (_navigation != null)
             {
                 _navigation.ModuleClicked -= ShowModule;
+            }
+
+            // 先释放各页面资源（图片页会销毁预览纹理），再释放服务与日志面板。
+            foreach (var page in _pages.Values)
+            {
+                page.Dispose();
+            }
+
+            _pages.Clear();
+
+            if (_assetService != null)
+            {
+                _assetService.Dispose();
+                _assetService = null;
             }
 
             if (_logPanel != null)

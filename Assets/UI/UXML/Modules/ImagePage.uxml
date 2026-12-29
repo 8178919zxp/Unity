@@ -4,10 +4,10 @@
             <ui:VisualElement class="page-header">
                 <ui:VisualElement class="page-header__titles">
                     <ui:Label text="图片处理" class="page-title" />
-                    <ui:Label text="管理图片与贴图素材，后续将提供损坏图片修复、格式转换与元数据清理能力。" class="page-subtitle" />
+                    <ui:Label text="管理图片素材；当前阶段读取格式与像素宽高，并可在限额内预览 PNG / JPG。" class="page-subtitle" />
                 </ui:VisualElement>
                 <ui:VisualElement class="page-header__actions">
-                    <ui:Label text="占位功能" class="phase-chip" />
+                    <ui:Label text="只读导入" class="phase-chip" />
                     <ui:Button name="btn-import" text="＋ 导入图片文件" class="btn btn--primary" />
                 </ui:VisualElement>
             </ui:VisualElement>
@@ -16,58 +16,68 @@
                 <ui:VisualElement class="card card--list">
                     <ui:VisualElement class="card__header">
                         <ui:Label text="图片文件列表" class="card__title" />
-                        <ui:Label text="0 个文件" class="card__meta" />
+                        <ui:Label name="asset-count" text="0 个文件" class="card__meta" />
+                        <ui:Button name="btn-clear-list" text="清空列表" class="btn btn--ghost btn--small" />
                     </ui:VisualElement>
                     <ui:VisualElement class="format-hint">
-                        <ui:Label text="计划支持格式（占位）：.png · .jpg · .tga · .bmp · .tif —— 当前版本尚未接入实际导入" class="format-hint__text" />
+                        <ui:Label text="支持格式：.png · .jpg · .jpeg · .bmp —— 读取宽高；PNG/JPG 在文件 ≤ 8 MB 且像素 ≤ 800 万时提供预览" class="format-hint__text" />
                     </ui:VisualElement>
                     <ui:VisualElement class="table-head">
                         <ui:Label text="文件名" class="table-head__cell table-head__cell--name" />
                         <ui:Label text="格式" class="table-head__cell table-head__cell--format" />
-                        <ui:Label text="分辨率" class="table-head__cell table-head__cell--size" />
+                        <ui:Label text="大小" class="table-head__cell table-head__cell--size" />
                         <ui:Label text="状态" class="table-head__cell table-head__cell--status" />
+                        <ui:Label text="操作" class="table-head__cell table-head__cell--action" />
                     </ui:VisualElement>
-                    <ui:VisualElement class="empty-state">
+                    <ui:VisualElement name="asset-rows" class="asset-rows" />
+                    <ui:VisualElement name="asset-empty" class="empty-state">
                         <ui:VisualElement class="empty-state__badge">
                             <ui:Label text="IMG" class="empty-state__badge-text" />
                         </ui:VisualElement>
                         <ui:Label text="尚未导入图片文件" class="empty-state__title" />
-                        <ui:Label text="当前阶段仅提供界面占位，点击“导入图片文件”不会读取真实文件。" class="empty-state__desc" />
+                        <ui:Label text="点击“导入图片文件”选择本地文件；仅读取基础信息，不会修改或复制原文件。" class="empty-state__desc" />
                     </ui:VisualElement>
                 </ui:VisualElement>
 
                 <ui:VisualElement class="card card--detail">
                     <ui:VisualElement class="card__header">
                         <ui:Label text="图片预览" class="card__title" />
-                        <ui:Label text="未选择图片" class="card__meta" />
+                        <ui:Label name="detail-meta" text="未选择图片" class="card__meta" />
                     </ui:VisualElement>
                     <ui:VisualElement class="preview-box">
-                        <ui:VisualElement class="preview-box__badge">
-                            <ui:Label text="IMG" class="preview-box__badge-text" />
+                        <ui:Image name="preview-image" class="preview-image hidden" />
+                        <ui:VisualElement name="preview-placeholder" class="preview-placeholder">
+                            <ui:VisualElement class="preview-box__badge">
+                                <ui:Label text="IMG" class="preview-box__badge-text" />
+                            </ui:VisualElement>
+                            <ui:Label name="preview-title" text="图片预览占位区域" class="preview-box__title" />
+                            <ui:Label name="preview-desc" text="导入并选择 PNG / JPG 后将在此显示预览" class="preview-box__desc" />
                         </ui:VisualElement>
-                        <ui:Label text="图片预览占位区域" class="preview-box__title" />
-                        <ui:Label text="导入后将在此显示图片预览与通道信息" class="preview-box__desc" />
                     </ui:VisualElement>
                     <ui:VisualElement class="detail-list">
                         <ui:VisualElement class="detail-row">
                             <ui:Label text="文件名" class="detail-row__key" />
-                            <ui:Label text="—" class="detail-row__value" />
+                            <ui:Label name="detail-file-name" text="—" class="detail-row__value" />
                         </ui:VisualElement>
                         <ui:VisualElement class="detail-row">
                             <ui:Label text="格式" class="detail-row__key" />
-                            <ui:Label text="—" class="detail-row__value" />
+                            <ui:Label name="detail-format" text="—" class="detail-row__value" />
                         </ui:VisualElement>
                         <ui:VisualElement class="detail-row">
                             <ui:Label text="尺寸" class="detail-row__key" />
-                            <ui:Label text="—" class="detail-row__value" />
-                        </ui:VisualElement>
-                        <ui:VisualElement class="detail-row">
-                            <ui:Label text="色彩模式 / 位深" class="detail-row__key" />
-                            <ui:Label text="—" class="detail-row__value" />
+                            <ui:Label name="detail-dimensions" text="—" class="detail-row__value" />
                         </ui:VisualElement>
                         <ui:VisualElement class="detail-row">
                             <ui:Label text="文件大小" class="detail-row__key" />
-                            <ui:Label text="—" class="detail-row__value" />
+                            <ui:Label name="detail-size" text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row detail-row--path">
+                            <ui:Label text="完整路径" class="detail-row__key" />
+                            <ui:Label name="detail-path" text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="导入时间" class="detail-row__key" />
+                            <ui:Label name="detail-imported" text="—" class="detail-row__value" />
                         </ui:VisualElement>
                     </ui:VisualElement>
                 </ui:VisualElement>

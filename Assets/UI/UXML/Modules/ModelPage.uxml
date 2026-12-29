@@ -4,10 +4,10 @@
             <ui:VisualElement class="page-header">
                 <ui:VisualElement class="page-header__titles">
                     <ui:Label text="3D 模型处理" class="page-title" />
-                    <ui:Label text="管理 3D 模型及其动画资源，后续将提供完整性检测、材质修复与清理能力。" class="page-subtitle" />
+                    <ui:Label text="管理 3D 模型及其动画资源；当前阶段仅读取本地文件的基础信息，不解析模型结构。" class="page-subtitle" />
                 </ui:VisualElement>
                 <ui:VisualElement class="page-header__actions">
-                    <ui:Label text="占位功能" class="phase-chip" />
+                    <ui:Label text="只读导入" class="phase-chip" />
                     <ui:Button name="btn-import" text="＋ 导入模型文件" class="btn btn--primary" />
                 </ui:VisualElement>
             </ui:VisualElement>
@@ -16,63 +16,62 @@
                 <ui:VisualElement class="card card--list">
                     <ui:VisualElement class="card__header">
                         <ui:Label text="文件列表" class="card__title" />
-                        <ui:Label text="0 个文件" class="card__meta" />
+                        <ui:Label name="asset-count" text="0 个文件" class="card__meta" />
+                        <ui:Button name="btn-clear-list" text="清空列表" class="btn btn--ghost btn--small" />
                     </ui:VisualElement>
                     <ui:VisualElement class="format-hint">
-                        <ui:Label text="计划支持格式（占位）：.fbx · .obj · .glb · .dae —— 当前版本尚未接入实际导入" class="format-hint__text" />
+                        <ui:Label text="支持格式：.fbx · .obj · .glb · .dae —— 仅读取文件基础信息，不解析模型结构" class="format-hint__text" />
                     </ui:VisualElement>
                     <ui:VisualElement class="table-head">
                         <ui:Label text="文件名" class="table-head__cell table-head__cell--name" />
                         <ui:Label text="格式" class="table-head__cell table-head__cell--format" />
                         <ui:Label text="大小" class="table-head__cell table-head__cell--size" />
                         <ui:Label text="状态" class="table-head__cell table-head__cell--status" />
+                        <ui:Label text="操作" class="table-head__cell table-head__cell--action" />
                     </ui:VisualElement>
-                    <ui:VisualElement class="empty-state">
+                    <ui:VisualElement name="asset-rows" class="asset-rows" />
+                    <ui:VisualElement name="asset-empty" class="empty-state">
                         <ui:VisualElement class="empty-state__badge">
                             <ui:Label text="3D" class="empty-state__badge-text" />
                         </ui:VisualElement>
                         <ui:Label text="尚未导入 3D 模型文件" class="empty-state__title" />
-                        <ui:Label text="当前阶段仅提供界面占位，点击“导入模型文件”不会读取真实文件。" class="empty-state__desc" />
+                        <ui:Label text="点击“导入模型文件”选择本地文件；仅读取基础信息，不会修改或复制原文件。" class="empty-state__desc" />
                     </ui:VisualElement>
                 </ui:VisualElement>
 
                 <ui:VisualElement class="card card--detail">
                     <ui:VisualElement class="card__header">
                         <ui:Label text="素材详情" class="card__title" />
-                        <ui:Label text="未选择素材" class="card__meta" />
+                        <ui:Label name="detail-meta" text="未选择素材" class="card__meta" />
                     </ui:VisualElement>
                     <ui:VisualElement class="detail-list">
                         <ui:VisualElement class="detail-row">
                             <ui:Label text="文件名" class="detail-row__key" />
-                            <ui:Label text="—" class="detail-row__value" />
+                            <ui:Label name="detail-file-name" text="—" class="detail-row__value" />
                         </ui:VisualElement>
                         <ui:VisualElement class="detail-row">
                             <ui:Label text="格式" class="detail-row__key" />
-                            <ui:Label text="—" class="detail-row__value" />
+                            <ui:Label name="detail-format" text="—" class="detail-row__value" />
                         </ui:VisualElement>
                         <ui:VisualElement class="detail-row">
                             <ui:Label text="文件大小" class="detail-row__key" />
-                            <ui:Label text="—" class="detail-row__value" />
+                            <ui:Label name="detail-size" text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row detail-row--path">
+                            <ui:Label text="完整路径" class="detail-row__key" />
+                            <ui:Label name="detail-path" text="—" class="detail-row__value" />
                         </ui:VisualElement>
                         <ui:VisualElement class="detail-row">
-                            <ui:Label text="顶点 / 面数" class="detail-row__key" />
-                            <ui:Label text="—" class="detail-row__value" />
+                            <ui:Label text="导入时间" class="detail-row__key" />
+                            <ui:Label name="detail-imported" text="—" class="detail-row__value" />
                         </ui:VisualElement>
                         <ui:VisualElement class="detail-row">
-                            <ui:Label text="骨骼数量" class="detail-row__key" />
-                            <ui:Label text="—" class="detail-row__value" />
-                        </ui:VisualElement>
-                        <ui:VisualElement class="detail-row">
-                            <ui:Label text="动画片段" class="detail-row__key" />
-                            <ui:Label text="—" class="detail-row__value" />
-                        </ui:VisualElement>
-                        <ui:VisualElement class="detail-row">
-                            <ui:Label text="材质数量" class="detail-row__key" />
-                            <ui:Label text="—" class="detail-row__value" />
+                            <ui:Label text="结构解析" class="detail-row__key" />
+                            <ui:Label name="detail-structure" text="—" class="detail-row__value" />
                         </ui:VisualElement>
                     </ui:VisualElement>
                     <ui:VisualElement class="note-box">
-                        <ui:Label text="导入模型后，此处将显示网格、材质、骨骼与动画片段等结构信息。" class="note-box__text" />
+                        <ui:Label text="本阶段仅读取文件基础信息；模型结构解析与修复将在后续阶段实现。" class="note-box__text" />
                     </ui:VisualElement>
                 </ui:VisualElement>
             </ui:VisualElement>

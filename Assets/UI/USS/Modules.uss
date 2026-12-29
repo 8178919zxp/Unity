@@ -104,9 +104,15 @@
 
 .card__meta {
     flex-grow: 1;
+    flex-shrink: 1;
+    min-width: 0;
     margin-left: 8px;
     font-size: 11px;
     color: #7E8998;
+}
+
+.card__header .btn--small {
+    flex-shrink: 0;
 }
 
 /* ------------------------------- 文件列表 ------------------------------- */
@@ -143,18 +149,108 @@
 }
 
 .table-head__cell--format {
-    width: 64px;
+    width: 58px;
     flex-shrink: 0;
 }
 
 .table-head__cell--size {
-    width: 76px;
+    width: 72px;
     flex-shrink: 0;
 }
 
 .table-head__cell--status {
-    width: 64px;
+    width: 74px;
     flex-shrink: 0;
+}
+
+.table-head__cell--action {
+    width: 58px;
+    flex-shrink: 0;
+    -unity-text-align: middle-center;
+}
+
+/* ------------------------------- 素材列表行 ------------------------------- */
+
+.asset-rows {
+    flex-direction: column;
+    flex-shrink: 0;
+}
+
+.asset-row {
+    height: 30px;
+    flex-shrink: 0;
+    flex-direction: row;
+    align-items: center;
+    padding: 0 8px;
+    border-bottom-width: 1px;
+    border-bottom-color: #232931;
+}
+
+.asset-row:hover {
+    background-color: #20252D;
+}
+
+.asset-row--selected {
+    background-color: #243248;
+}
+
+.asset-row--selected:hover {
+    background-color: #283852;
+}
+
+.asset-row__cell {
+    font-size: 12px;
+    color: #C3CCD8;
+}
+
+.asset-row__name {
+    flex-grow: 1;
+    flex-shrink: 1;
+    min-width: 0;
+    padding-right: 8px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: #DCE4EE;
+}
+
+.asset-row__format {
+    width: 58px;
+    flex-shrink: 0;
+    color: #9FB0C6;
+}
+
+.asset-row__size {
+    width: 72px;
+    flex-shrink: 0;
+    color: #9FB0C6;
+}
+
+.asset-row__status {
+    width: 74px;
+    flex-shrink: 0;
+    font-size: 11px;
+}
+
+.asset-row__status--ready {
+    color: #48C78E;
+}
+
+.asset-row__status--partial {
+    color: #E0A94A;
+}
+
+.asset-row__action {
+    width: 58px;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+}
+
+.asset-row__remove {
+    height: 22px;
+    padding: 0 8px;
+    font-size: 11px;
 }
 
 .empty-state {
@@ -222,8 +318,30 @@
 
 .detail-row__value {
     flex-grow: 1;
+    flex-shrink: 1;
+    min-width: 0;
     font-size: 12px;
     color: #C3CCD8;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.detail-row--path {
+    height: auto;
+    min-height: 26px;
+    padding: 3px 0;
+    align-items: flex-start;
+}
+
+.detail-row--path .detail-row__key {
+    padding-top: 1px;
+}
+
+.detail-row--path .detail-row__value {
+    white-space: normal;
+    font-size: 11px;
+    color: #B7C3D3;
 }
 
 .note-box {
@@ -286,12 +404,12 @@
 /* ------------------------------- 音频波形占位 ------------------------------- */
 
 .waveform {
-    height: 46px;
+    height: 40px;
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
     padding: 0 10px;
-    margin-bottom: 8px;
+    margin-bottom: 6px;
     background-color: #111419;
     border-width: 1px;
     border-color: #2C3440;
@@ -304,19 +422,20 @@
     background-color: #3E5878;
 }
 
-.wave-bar--1 { height: 8px; }
-.wave-bar--2 { height: 14px; }
-.wave-bar--3 { height: 22px; }
-.wave-bar--4 { height: 30px; }
-.wave-bar--5 { height: 38px; }
-.wave-bar--6 { height: 46px; }
+.wave-bar--1 { height: 6px; }
+.wave-bar--2 { height: 11px; }
+.wave-bar--3 { height: 17px; }
+.wave-bar--4 { height: 23px; }
+.wave-bar--5 { height: 29px; }
+.wave-bar--6 { height: 35px; }
 
 /* ------------------------------- 图片预览占位 ------------------------------- */
 
 .preview-box {
-    height: 116px;
-    align-items: center;
-    justify-content: center;
+    height: 96px;
+    align-items: stretch;
+    justify-content: flex-start;
+    overflow: hidden;
     margin-bottom: 8px;
     background-color: #111419;
     border-width: 1px;
@@ -324,16 +443,29 @@
     border-radius: 5px;
 }
 
-.preview-box__badge {
-    width: 40px;
-    height: 40px;
+.preview-image {
+    flex-grow: 1;
+    width: 100%;
+    height: 100%;
+}
+
+.preview-placeholder {
+    flex-grow: 1;
     align-items: center;
     justify-content: center;
-    margin-bottom: 8px;
+    padding: 6px 10px;
+}
+
+.preview-box__badge {
+    width: 32px;
+    height: 32px;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 5px;
     background-color: #1C2633;
     border-width: 1px;
     border-color: #2E4259;
-    border-radius: 8px;
+    border-radius: 7px;
 }
 
 .preview-box__badge-text {
