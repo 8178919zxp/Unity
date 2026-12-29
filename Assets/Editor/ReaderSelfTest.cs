@@ -5,6 +5,7 @@ using AssetRepairTool.AssetData;
 using AssetRepairTool.Core;
 using AssetRepairTool.Import;
 using AssetRepairTool.Logging;
+using AssetRepairTool.Model;
 using AssetRepairTool.Modules;
 using AssetRepairTool.Platform;
 using AssetRepairTool.Recheck;
@@ -82,6 +83,7 @@ namespace AssetRepairTool.EditorTools
                 TestFileAccessAndReaderExceptions(logging);
                 TestFileRecheck();
                 TestTaskGateAndSnapshots(logging);
+                TestModelDomain();
 
                 Check(changedModules.Contains(ModuleType.Model3D), "Model3D 列表变更事件应被触发");
                 Check(changedModules.Contains(ModuleType.Audio), "Audio 列表变更事件应被触发");
@@ -1166,6 +1168,506 @@ namespace AssetRepairTool.EditorTools
             Check(nullResult != null && !nullResult.IsValid && nullResult.Message.Contains("未返回结果") &&
                   HasLog(logging, nullLogsBefore, LogResult.Error, "未返回结果"),
                 "S0: 复检服务返回 null 时门禁应兜底返回失败并写日志");
+        }
+
+        // ------------------------------------------------------------------ 第四阶段 S1：模型域统一接口与只读检测报告
+        private static void TestModelDomain()
+        {
+            // ---------- 能力位 ----------
+            ModelCapabilities readInspectCaps = ModelCapabilities.Recognize | ModelCapabilities.Read | ModelCapabilities.Inspect;
+            Check(readInspectCaps.Has(ModelCapabilities.Read) && readInspectCaps.Has(ModelCapabilities.Read | ModelCapabilities.Inspect),
+                "S1: 能力位 Has 应能判断单项与组合能力");
+            Check(!readInspectCaps.Has(ModelCapabilities.Write) && !readInspectCaps.Has(ModelCapabilities.Read | ModelCapabilities.Write),
+                "S1: 未声明的能力位不应判定为支持");
+            Check(!ModelCapabilities.None.Has(ModelCapabilities.None),
+                "S1: Has(None) 应返回 false，避免把空能力当成支持");
+
+            // ---------- ModelFace / ModelMesh / ModelDocument 数据结构 ----------
+            var face = new ModelFace(new[] { 0, 1, 2 }, new[] { 0, 1, 2 }, new[] { 0, 0, 0 }, 1);
+            Check(face.PositionIndices.Length == 3 && face.PositionIndices[2] == 2 &&
+                  face.TexCoordIndices.Length == 3 && face.NormalIndices.Length == 3 && face.MaterialIndex == 1,
+                "S1: ModelFace 应保存顶点/UV/法线索引与材质下标");
+            int[] sourcePositions = { 3, 4, 5 };
+            var copiedFace = new ModelFace(sourcePositions);
+            sourcePositions[0] = 99;
+            Check(copiedFace.PositionIndices[0] == 3 && copiedFace.TexCoordIndices.Length == 0 &&
+                  copiedFace.NormalIndices.Length == 0 && copiedFace.MaterialIndex == -1,
+                "S1: ModelFace 应复制索引数组，且可选属性默认空、材质默认 -1");
+            var partialFace = new ModelFace(new[] { 0, 1, 2 }, new[] { -1, 0, 1 }, null, -1);
+            Check(partialFace.TexCoordIndices[0] == -1 && partialFace.TexCoordIndices[1] == 0,
+                "S1: ModelFace 的 -1 应表示该顶点缺少对应属性");
+
+            Check(Throws<ArgumentNullException>(() => new ModelFace(null)),
+                "S1: ModelFace 顶点索引为 null 应抛出 ArgumentNullException");
+            Check(Throws<ArgumentException>(() => new ModelFace(new[] { 0, 1 })),
+                "S1: ModelFace 少于 3 个顶点应抛出 ArgumentException");
+            Check(Throws<ArgumentException>(() => new ModelFace(new[] { 0, -1, 2 })),
+                "S1: ModelFace 顶点索引为负数应抛出 ArgumentException");
+            Check(Throws<ArgumentException>(() => new ModelFace(new[] { 0, 1, 2 }, new[] { 0, 1 })),
+                "S1: ModelFace UV 索引数量不一致应抛出 ArgumentException");
+            Check(Throws<ArgumentException>(() => new ModelFace(new[] { 0, 1, 2 }, new[] { 0, 1, -2 })),
+                "S1: ModelFace 属性索引小于 -1 应抛出 ArgumentException");
+            Check(Throws<ArgumentOutOfRangeException>(() => new ModelFace(new[] { 0, 1, 2 }, materialIndex: -2)),
+                "S1: ModelFace 材质索引小于 -1 应抛出 ArgumentOutOfRangeException");
+
+            var capsuleCaps = ModelCapabilities.Recognize | ModelCapabilities.Read | ModelCapabilities.Mesh |
+                              ModelCapabilities.Normals | ModelCapabilities.TexCoords | ModelCapabilities.Materials |
+                              ModelCapabilities.Textures | ModelCapabilities.Hierarchy;
+            var document = new ModelDocument("OBJ", capsuleCaps, @"C:\models\a.obj");
+            Check(document.SourceFormat == "obj" && document.Capabilities == capsuleCaps &&
+                  document.SourcePath == @"C:\models\a.obj" &&
+                  document.Hierarchy.Count == 0 && document.Meshes.Count == 0 &&
+                  document.Materials.Count == 0 && document.Textures.Count == 0 && document.Warnings.Count == 0,
+                "S1: ModelDocument 应规范化格式 ID 并初始化空的层级/网格/材质/纹理/警告列表");
+            document.Hierarchy.Add(new ModelNode { Name = "cube", ParentIndex = -1, MeshIndex = 0 });
+            document.Meshes.Add(new ModelMesh { Name = "cube" });
+            document.Meshes[0].Positions.Add(new ModelVector3(0f, 1f, 2f));
+            document.Meshes[0].TexCoords.Add(new ModelVector2(0.5f, 0.25f));
+            document.Meshes[0].Normals.Add(new ModelVector3(0f, 0f, 1f));
+            document.Meshes[0].Faces.Add(face);
+            document.Materials.Add(new ModelMaterial { Name = "mat0" });
+            document.Textures.Add(new ModelTexture { Name = "diffuse", Path = "textures/d.png", IsEmbedded = false });
+            document.Warnings.Add("示例警告");
+            Check(document.Hierarchy.Count == 1 && document.Meshes.Count == 1 && document.Meshes[0].Positions.Count == 1 &&
+                  document.Meshes[0].TexCoords.Count == 1 && document.Meshes[0].Normals.Count == 1 &&
+                  document.Meshes[0].Faces.Count == 1 && document.Materials.Count == 1 &&
+                  document.Textures.Count == 1 && document.Warnings.Count == 1,
+                "S1: ModelDocument 文档元素列表应可正常填充");
+            Check(Throws<ArgumentException>(() => new ModelDocument("  ", ModelCapabilities.Recognize)) &&
+                  Throws<ArgumentException>(() => new ModelDocument(null, ModelCapabilities.Recognize)),
+                "S1: ModelDocument 源格式为空应抛出 ArgumentException");
+            Check(new ModelDocument(".obj", ModelCapabilities.Recognize).SourceFormat == "obj",
+                "S1: ModelDocument 源格式带点写法应规范化为小写无点");
+
+            // ---------- 检测问题 / 检测报告 ----------
+            var infoIssue = new ModelInspectionIssue(ModelIssueSeverity.Info, "info_note", "提示信息", "line 1");
+            Check(infoIssue.Code == "info_note" && infoIssue.Message == "提示信息" && infoIssue.Location == "line 1",
+                "S1: ModelInspectionIssue 应保存级别/代码/说明/位置");
+            Check(Throws<ArgumentException>(() => new ModelInspectionIssue(ModelIssueSeverity.Warning, " ", "说明")) &&
+                  Throws<ArgumentException>(() => new ModelInspectionIssue(ModelIssueSeverity.Warning, "code", " ")),
+                "S1: ModelInspectionIssue 代码或说明为空应抛出 ArgumentException");
+
+            var report = ModelInspectionReport.Create("OBJ", @"C:\models\a.obj", capsuleCaps, new[]
+            {
+                new ModelInspectionIssue(ModelIssueSeverity.Error, "invalid_face_index", "面索引越界", "face 3"),
+                new ModelInspectionIssue(ModelIssueSeverity.Warning, "missing_normals", "缺少法线"),
+                new ModelInspectionIssue(ModelIssueSeverity.Info, "groups", "包含 2 个组")
+            });
+            Check(report.InspectionSupported && report.ErrorCode == ModelErrorCode.None &&
+                  report.FormatId == "obj" && report.FilePath == @"C:\models\a.obj" &&
+                  report.Capabilities == capsuleCaps && report.Issues.Count == 3,
+                "S1: 检测报告应保留格式/路径/能力声明与问题列表");
+            Check(report.ErrorCount == 1 && report.WarningCount == 1 && report.InfoCount == 1 &&
+                  report.HasErrors && report.HasWarnings && !report.IsClean,
+                "S1: 检测报告应按严重级别正确统计错误/警告/提示");
+            Check(report.Summary.Contains("错误 1") && report.Summary.Contains("警告 1") && report.Summary.Contains("提示 1"),
+                "S1: 未指定汇总说明时应自动生成包含各级别数量的汇总");
+            var cleanReport = ModelInspectionReport.Create("obj", "a.obj", capsuleCaps);
+            Check(cleanReport.IsClean && cleanReport.Issues.Count == 0 && !cleanReport.HasErrors && !cleanReport.HasWarnings &&
+                  !string.IsNullOrWhiteSpace(cleanReport.Summary),
+                "S1: 无问题检测报告应为干净并通过 IsClean 判定");
+            var infoOnlyReport = ModelInspectionReport.Create("obj", "a.obj", capsuleCaps, new[] { infoIssue });
+            Check(infoOnlyReport.IsClean && infoOnlyReport.InfoCount == 1 && !infoOnlyReport.HasWarnings,
+                "S1: 仅含 Info 的检测报告不影响 IsClean 判定");
+            var customSummary = ModelInspectionReport.Create("obj", "a.obj", capsuleCaps, null, "自定义汇总");
+            Check(customSummary.Summary == "自定义汇总" && customSummary.IsClean,
+                "S1: Create 应支持自定义汇总说明且 issue 列表可为空");
+            Check(Throws<ArgumentException>(() => ModelInspectionReport.Create("", "a.obj", capsuleCaps)) &&
+                  Throws<ArgumentException>(() => ModelInspectionReport.Create("obj", "a.obj", capsuleCaps, new ModelInspectionIssue[] { null })),
+                "S1: 检测报告格式 ID 为空或问题列表含 null 应抛出 ArgumentException");
+
+            var unsupportedReport = ModelInspectionReport.Unsupported("fbx", "a.fbx", ModelCapabilities.Recognize, "尚未支持该格式检测");
+            Check(!unsupportedReport.InspectionSupported && unsupportedReport.ErrorCode == ModelErrorCode.UnsupportedCapability &&
+                  !unsupportedReport.IsClean && unsupportedReport.HasErrors && unsupportedReport.ErrorCount == 1 &&
+                  unsupportedReport.Issues.Count == 1 && unsupportedReport.Issues[0].Severity == ModelIssueSeverity.Error &&
+                  unsupportedReport.Issues[0].Code == "inspection_not_supported" && unsupportedReport.Summary == "尚未支持该格式检测",
+                "S1: Unsupported 检测报告应标记不支持、含 Error 问题且不能当作干净报告");
+            var invalidPathReport = ModelInspectionReport.Unsupported(string.Empty, string.Empty, ModelCapabilities.None,
+                "路径为空", ModelErrorCode.InvalidPath);
+            Check(!invalidPathReport.InspectionSupported && invalidPathReport.ErrorCode == ModelErrorCode.InvalidPath &&
+                  invalidPathReport.Issues.Count == 1 && invalidPathReport.Issues[0].Code == "inspection_unavailable",
+                "S1: 非能力不支持原因（如路径非法）的 Unsupported 报告应保留对应错误码与问题代码");
+            var defaultCodeReport = ModelInspectionReport.Unsupported("obj", "a.obj", ModelCapabilities.None, "未支持", ModelErrorCode.None);
+            Check(defaultCodeReport.ErrorCode == ModelErrorCode.UnsupportedCapability,
+                "S1: Unsupported 传入 None 错误码应回退为 UnsupportedCapability");
+            Check(Throws<ArgumentException>(() => ModelInspectionReport.Unsupported("obj", "a.obj", ModelCapabilities.None, " ")),
+                "S1: Unsupported 说明为空应抛出 ArgumentException");
+
+            // ---------- 读取/写入结果与选项 ----------
+            Check(Throws<ArgumentNullException>(() => ModelReadResult.Succeeded(null)),
+                "S1: 读取成功结果缺少文档应抛出 ArgumentNullException");
+            Check(Throws<ArgumentException>(() => ModelReadResult.Failed(ModelErrorCode.None, "x")),
+                "S1: 读取失败结果错误码为 None 应抛出 ArgumentException");
+            ModelReadResult readOk = ModelReadResult.Succeeded(document, report, "ok");
+            Check(readOk.Success && readOk.Document == document && readOk.Report == report && readOk.ErrorCode == ModelErrorCode.None,
+                "S1: 读取成功结果应携带文档/报告/说明且错误码为 None");
+            ModelReadResult readFail = ModelReadResult.Failed(ModelErrorCode.InvalidFormat, "缺少顶点", report);
+            Check(!readFail.Success && readFail.Document == null && readFail.ErrorCode == ModelErrorCode.InvalidFormat &&
+                  readFail.Message == "缺少顶点" && readFail.Report == report,
+                "S1: 读取失败结果不应携带文档，但可携带说明与检测报告");
+            Check(Throws<ArgumentException>(() => ModelWriteResult.Succeeded(" ")) &&
+                  Throws<ArgumentException>(() => ModelWriteResult.Failed(ModelErrorCode.None, "x")),
+                "S1: 写入结果输出路径为空或失败错误码为 None 应抛出 ArgumentException");
+            ModelWriteResult writeOk = ModelWriteResult.Succeeded(@"C:\out\a.obj", "done");
+            Check(writeOk.Success && writeOk.OutputPath == @"C:\out\a.obj" && writeOk.ErrorCode == ModelErrorCode.None,
+                "S1: 写入成功结果应携带输出路径与说明");
+            ModelWriteResult writeFail = ModelWriteResult.Failed(ModelErrorCode.OutputFileExists, "已存在");
+            Check(!writeFail.Success && writeFail.OutputPath == string.Empty && writeFail.ErrorCode == ModelErrorCode.OutputFileExists,
+                "S1: 写入失败结果输出路径为空且保留错误码");
+            ModelWriteOptions optDefault = ModelWriteOptions.Default;
+            ModelWriteOptions optDefault2 = ModelWriteOptions.Default;
+            optDefault.AllowOverwrite = true;
+            Check(!optDefault2.AllowOverwrite && !ReferenceEquals(optDefault, optDefault2),
+                "S1: ModelWriteOptions.Default 每次应返回独立实例且默认不允许覆盖");
+
+            // ---------- 空注册表 ----------
+            var empty = new ModelCodecRegistry();
+            Check(empty.Count == 0 && empty.Codecs.Count == 0 &&
+                  !empty.TryGetByFormatId("obj", out IModelCodec none1) && none1 == null &&
+                  !empty.TryGetByExtension(".obj", out IModelCodec none2) && none2 == null &&
+                  !empty.TryGetByFormatId(null, out _) && !empty.TryGetByExtension(" ", out _) &&
+                  !empty.TryGetByExtension(".", out _),
+                "S1: 空注册表 Count 为 0，按格式与扩展名查找均应返回 false（含非法输入）");
+            ModelReadResult emptyRead = empty.Read(@"C:\models\a.obj");
+            Check(!emptyRead.Success && emptyRead.Document == null && emptyRead.ErrorCode == ModelErrorCode.UnsupportedFormat &&
+                  emptyRead.Message.Contains(".obj"),
+                "S1: 空注册表读取已支持扩展名应返回 UnsupportedFormat 并说明扩展名");
+            ModelReadResult emptyReadNoExt = empty.Read("no_extension_path");
+            Check(!emptyReadNoExt.Success && emptyReadNoExt.ErrorCode == ModelErrorCode.InvalidPath,
+                "S1: 读取无扩展名路径应返回 InvalidPath");
+            ModelReadResult emptyReadBlank = empty.Read(" ");
+            Check(!emptyReadBlank.Success && emptyReadBlank.ErrorCode == ModelErrorCode.InvalidPath,
+                "S1: 读取空白路径应返回 InvalidPath");
+            ModelInspectionReport emptyInspect = empty.Inspect(@"C:\models\a.obj");
+            Check(!emptyInspect.InspectionSupported && emptyInspect.ErrorCode == ModelErrorCode.UnsupportedFormat &&
+                  emptyInspect.HasErrors && !emptyInspect.IsClean,
+                "S1: 空注册表检测应返回不支持且带错误码的报告");
+            ModelInspectionReport emptyInspectPath = empty.Inspect(" ");
+            Check(!emptyInspectPath.InspectionSupported && emptyInspectPath.ErrorCode == ModelErrorCode.InvalidPath,
+                "S1: 检测空白路径应返回 InvalidPath 的不支持报告");
+            ModelWriteResult emptyWrite = empty.Write(document, @"C:\out\a.obj");
+            Check(!emptyWrite.Success && emptyWrite.ErrorCode == ModelErrorCode.UnsupportedFormat,
+                "S1: 空注册表写入应返回 UnsupportedFormat");
+            ModelWriteResult nullDocWrite = empty.Write(null, @"C:\out\a.obj");
+            Check(!nullDocWrite.Success && nullDocWrite.ErrorCode == ModelErrorCode.InvalidData,
+                "S1: 写入空文档应返回 InvalidData");
+            ModelWriteResult blankOutWrite = empty.Write(document, " ");
+            Check(!blankOutWrite.Success && blankOutWrite.ErrorCode == ModelErrorCode.InvalidPath,
+                "S1: 写入空白输出路径应返回 InvalidPath");
+
+            // ---------- 注册校验与格式查找 ----------
+            Check(Throws<ArgumentNullException>(() => empty.Register(null)),
+                "S1: 注册 null 编解码器应抛出 ArgumentNullException");
+            Check(Throws<ArgumentException>(() => empty.Register(new StubModelCodec("", new[] { ".obj" }, ModelCapabilities.Recognize))),
+                "S1: 注册空 FormatId 应抛出 ArgumentException");
+            Check(Throws<ArgumentException>(() => empty.Register(new StubModelCodec("bad/id", new[] { ".obj" }, ModelCapabilities.Recognize))),
+                "S1: 注册含非法字符的 FormatId 应抛出 ArgumentException");
+            Check(Throws<ArgumentException>(() => empty.Register(new StubModelCodec("obj", new[] { ".obj" }, ModelCapabilities.None))),
+                "S1: 注册未声明任何能力的编解码器应抛出 ArgumentException");
+            Check(Throws<ArgumentException>(() => empty.Register(new StubModelCodec("obj", null, ModelCapabilities.Recognize))) &&
+                  Throws<ArgumentException>(() => empty.Register(new StubModelCodec("obj", new string[0], ModelCapabilities.Recognize))) &&
+                  Throws<ArgumentException>(() => empty.Register(new StubModelCodec("obj", new[] { " " }, ModelCapabilities.Recognize))) &&
+                  Throws<ArgumentException>(() => empty.Register(new StubModelCodec("obj", new[] { ".obj", "OBJ" }, ModelCapabilities.Recognize))),
+                "S1: 扩展名为空/为空列表/非法/重复声明时应抛出 ArgumentException");
+            Check(empty.Count == 0, "S1: 上述非法注册失败后注册表应保持为空（无半注册状态）");
+
+            var objCodec = new StubModelCodec("obj", new[] { "OBJ" }, ModelCapabilities.Recognize | ModelCapabilities.Read | ModelCapabilities.Inspect);
+            objCodec.ReadHandler = path => ModelReadResult.Succeeded(
+                new ModelDocument("obj", objCodec.Capabilities, path),
+                ModelInspectionReport.Create("obj", path, objCodec.Capabilities, new[]
+                {
+                    new ModelInspectionIssue(ModelIssueSeverity.Warning, "missing_normals", "文件未包含法线")
+                }));
+            objCodec.InspectHandler = path => ModelInspectionReport.Create("obj", path, objCodec.Capabilities, new[]
+            {
+                new ModelInspectionIssue(ModelIssueSeverity.Warning, "missing_normals", "文件未包含法线")
+            });
+            empty.Register(objCodec);
+            Check(empty.Count == 1 && empty.Codecs.Count == 1 && ReferenceEquals(empty.Codecs[0], objCodec),
+                "S1: 合法注册后 Count/Codecs 应反映已注册编解码器");
+            Check(empty.TryGetByFormatId("obj", out IModelCodec byId1) && ReferenceEquals(byId1, objCodec) &&
+                  empty.TryGetByFormatId("OBJ", out IModelCodec byId2) && ReferenceEquals(byId2, objCodec) &&
+                  empty.TryGetByFormatId(".obj", out IModelCodec byId3) && ReferenceEquals(byId3, objCodec),
+                "S1: 按格式 ID 查找应大小写不敏感并兼容带点写法");
+            Check(empty.TryGetByExtension(".obj", out IModelCodec byExt1) && ReferenceEquals(byExt1, objCodec) &&
+                  empty.TryGetByExtension("OBJ", out IModelCodec byExt2) && ReferenceEquals(byExt2, objCodec) &&
+                  empty.TryGetByExtension(" .Obj ", out IModelCodec byExt3) && ReferenceEquals(byExt3, objCodec),
+                "S1: 按扩展名查找应大小写不敏感并兼容不带点/前后空格写法");
+
+            Check(Throws<InvalidOperationException>(() =>
+                    empty.Register(new StubModelCodec("OBJ", new[] { ".obj_dup" }, ModelCapabilities.Recognize))),
+                "S1: 重复 FormatId 注册应抛出 InvalidOperationException");
+            Check(empty.Count == 1 && empty.TryGetByFormatId("obj", out IModelCodec stillObj) && ReferenceEquals(stillObj, objCodec) &&
+                  !empty.TryGetByExtension(".obj_dup", out _),
+                "S1: 重复 FormatId 注册失败后原映射不变且不残留新扩展名");
+            Check(Throws<InvalidOperationException>(() =>
+                    empty.Register(new StubModelCodec("other", new[] { ".obj" }, ModelCapabilities.Recognize))),
+                "S1: 扩展名与其他编解码器冲突时应抛出 InvalidOperationException");
+            Check(empty.Count == 1 && !empty.TryGetByFormatId("other", out _),
+                "S1: 扩展名冲突失败后注册表应保持原状");
+            Check(Throws<InvalidOperationException>(() =>
+                    empty.Register(new StubModelCodec("multi", new[] { ".xyz", ".obj" }, ModelCapabilities.Recognize))),
+                "S1: 多扩展名注册中部分冲突应整体失败");
+            Check(empty.Count == 1 && !empty.TryGetByFormatId("multi", out _) && !empty.TryGetByExtension(".xyz", out _),
+                "S1: 多扩展名注册失败后不得留下部分扩展名映射");
+
+            // 读取/检测成功：编解码器结果原样返回，能力声明与文档保持一致
+            ModelReadResult objRead = empty.Read(@"C:\models\A.OBJ");
+            Check(objRead.Success && objRead.Document != null && objRead.Document.SourceFormat == "obj" &&
+                  objRead.Document.Capabilities == objCodec.Capabilities &&
+                  objRead.Report != null && objRead.Report.WarningCount == 1 && objCodec.ReadCalls == 1,
+                "S1: 已注册编解码器的读取结果应原样返回并保留文档能力声明与报告");
+            ModelInspectionReport objInspect = empty.Inspect(@"C:\models\A.OBJ");
+            Check(objInspect.InspectionSupported && objInspect.ErrorCode == ModelErrorCode.None &&
+                  objInspect.WarningCount == 1 && objInspect.Capabilities == objCodec.Capabilities && objCodec.InspectCalls == 1,
+                "S1: 已注册编解码器的检测报告应原样返回");
+
+            // 只读格式（无 Write 能力）：写入在注册表层被拒绝，不调用编解码器 Write
+            ModelWriteResult readonlyWrite = empty.Write(document, @"C:\out\a.obj");
+            Check(!readonlyWrite.Success && readonlyWrite.ErrorCode == ModelErrorCode.UnsupportedCapability &&
+                  objCodec.WriteCalls == 0,
+                "S1: 未声明 Write 能力的编解码器写入应返回 UnsupportedCapability 且不调用其 Write");
+            ModelWriteResult unknownExtWrite = empty.Write(document, @"C:\out\a.xyz");
+            Check(!unknownExtWrite.Success && unknownExtWrite.ErrorCode == ModelErrorCode.UnsupportedFormat,
+                "S1: 写入未注册扩展名应返回 UnsupportedFormat");
+
+            // ---------- 能力差异：仅识别格式（Recognize-only） ----------
+            var recognizeOnly = new StubModelCodec("fbx", new[] { ".fbx" }, ModelCapabilities.Recognize);
+            empty.Register(recognizeOnly);
+            Check(empty.TryGetByExtension(".fbx", out IModelCodec fbxFound) && ReferenceEquals(fbxFound, recognizeOnly) &&
+                  !recognizeOnly.CanRead(".fbx") && !recognizeOnly.CanWrite(".fbx"),
+                "S1: 仅声明 Recognize 的格式仍可按扩展名查到，但 CanRead/CanWrite 应为 false");
+            ModelReadResult fbxRead = empty.Read(@"C:\models\a.fbx");
+            Check(!fbxRead.Success && fbxRead.ErrorCode == ModelErrorCode.UnsupportedCapability && recognizeOnly.ReadCalls == 0,
+                "S1: 仅识别格式读取应返回 UnsupportedCapability 且不调用 Read");
+            ModelInspectionReport fbxInspect = empty.Inspect(@"C:\models\a.fbx");
+            Check(!fbxInspect.InspectionSupported && fbxInspect.ErrorCode == ModelErrorCode.UnsupportedCapability &&
+                  fbxInspect.Issues.Count == 1 && fbxInspect.Issues[0].Code == "inspection_not_supported" &&
+                  recognizeOnly.InspectCalls == 0,
+                "S1: 未声明 Inspect 能力的格式检测应返回不支持报告且不调用 Inspect");
+            ModelWriteResult fbxWrite = empty.Write(document, @"C:\out\a.fbx");
+            Check(!fbxWrite.Success && fbxWrite.ErrorCode == ModelErrorCode.UnsupportedCapability && recognizeOnly.WriteCalls == 0,
+                "S1: 仅识别格式写入应返回 UnsupportedCapability 且不调用 Write");
+
+            // ---------- 能力差异：可读可检测但不可写（无 Inspect 的另一格式） ----------
+            var readNoInspect = new StubModelCodec("glb", new[] { ".glb" }, ModelCapabilities.Recognize | ModelCapabilities.Read | ModelCapabilities.Mesh);
+            readNoInspect.ReadHandler = path => ModelReadResult.Succeeded(new ModelDocument("glb", readNoInspect.Capabilities, path));
+            empty.Register(readNoInspect);
+            ModelInspectionReport glbInspect = empty.Inspect(@"C:\models\a.glb");
+            Check(!glbInspect.InspectionSupported && glbInspect.ErrorCode == ModelErrorCode.UnsupportedCapability &&
+                  readNoInspect.InspectCalls == 0,
+                "S1: 可读但未声明 Inspect 能力的格式，检测应返回 UnsupportedCapability 且不调用 Inspect");
+            ModelReadResult glbRead = empty.Read(@"C:\models\a.glb");
+            Check(glbRead.Success && readNoInspect.ReadCalls == 1 && glbRead.Report == null,
+                "S1: 可读格式即使不生成检测报告也应能成功读取");
+
+            // ---------- 能力差异：可写格式与选项透传 ----------
+            var writeOnly = new StubModelCodec("dae", new[] { ".dae" }, ModelCapabilities.Recognize | ModelCapabilities.Write);
+            writeOnly.WriteHandler = (doc, outPath, options) =>
+            {
+                writeOnly.LastWriteOptions = options;
+                return ModelWriteResult.Succeeded(outPath, "written");
+            };
+            empty.Register(writeOnly);
+            ModelReadResult daeRead = empty.Read(@"C:\models\a.dae");
+            Check(!daeRead.Success && daeRead.ErrorCode == ModelErrorCode.UnsupportedCapability && writeOnly.ReadCalls == 0,
+                "S1: 只声明 Write 能力的格式读取应返回 UnsupportedCapability 且不调用 Read");
+            ModelWriteResult daeWrite = empty.Write(document, @"C:\out\a.dae");
+            Check(daeWrite.Success && daeWrite.OutputPath == @"C:\out\a.dae" && writeOnly.WriteCalls == 1 &&
+                  writeOnly.LastWriteOptions != null && !writeOnly.LastWriteOptions.AllowOverwrite,
+                "S1: 可写格式应成功写入并收到非空默认选项（AllowOverwrite=false）");
+            var overwriteOptions = new ModelWriteOptions { AllowOverwrite = true };
+            ModelWriteResult daeOverwrite = empty.Write(document, @"C:\out\b.dae", overwriteOptions);
+            Check(daeOverwrite.Success && ReferenceEquals(writeOnly.LastWriteOptions, overwriteOptions) &&
+                  writeOnly.LastWriteOptions.AllowOverwrite,
+                "S1: 自定义写入选项应原样透传给编解码器");
+            Check(empty.Count == 4, "S1: 当前注册表应包含 4 个测试编解码器");
+
+            // ---------- 能力声明与 CanRead 不一致：注册表应拒绝 ----------
+            var inconsistentCodec = new StubModelCodec("stl", new[] { ".stl" }, ModelCapabilities.Read)
+            {
+                CanReadOverride = false
+            };
+            inconsistentCodec.ReadHandler = _ => throw new InvalidOperationException("should not be called");
+            empty.Register(inconsistentCodec);
+            ModelReadResult inconsistentRead = empty.Read("a.stl");
+            Check(!inconsistentRead.Success && inconsistentRead.ErrorCode == ModelErrorCode.UnsupportedCapability &&
+                  inconsistentCodec.ReadCalls == 0,
+                "S1: 声明了 Read 能力但 CanRead 返回 false 时读取应返回 UnsupportedCapability 且不调用 Read");
+
+            // ---------- 结果透传与异常兜底 ----------
+            objCodec.ReadHandler = _ => ModelReadResult.Failed(ModelErrorCode.InvalidFormat, "缺少顶点");
+            ModelReadResult passthroughFail = empty.Read("a.obj");
+            Check(!passthroughFail.Success && passthroughFail.ErrorCode == ModelErrorCode.InvalidFormat &&
+                  passthroughFail.Message == "缺少顶点" && objCodec.ReadCalls == 2,
+                "S1: 编解码器返回的 Failed 结果应由注册表原样透传");
+
+            objCodec.ReadHandler = _ => throw new InvalidOperationException("selftest read boom");
+            ModelReadResult thrownRead = empty.Read("a.obj");
+            Check(!thrownRead.Success && thrownRead.ErrorCode == ModelErrorCode.UnexpectedError &&
+                  thrownRead.Message.Contains("InvalidOperationException") && thrownRead.Message.Contains("selftest read boom"),
+                "S1: 编解码器 Read 抛出异常时注册表应兜底为 UnexpectedError 而不是向外抛出");
+            objCodec.ReadHandler = _ => null;
+            ModelReadResult nullRead = empty.Read("a.obj");
+            Check(!nullRead.Success && nullRead.ErrorCode == ModelErrorCode.UnexpectedError &&
+                  nullRead.Message.Contains("未返回读取结果"),
+                "S1: 编解码器 Read 返回 null 时注册表应兜底为 UnexpectedError");
+
+            objCodec.InspectHandler = _ => throw new InvalidOperationException("selftest inspect boom");
+            ModelInspectionReport thrownInspect = empty.Inspect("a.obj");
+            Check(!thrownInspect.InspectionSupported && thrownInspect.ErrorCode == ModelErrorCode.UnexpectedError &&
+                  thrownInspect.HasErrors && thrownInspect.Summary.Contains("selftest inspect boom"),
+                "S1: 编解码器 Inspect 抛出异常时注册表应返回 UnexpectedError 的不支持报告");
+            objCodec.InspectHandler = _ => null;
+            ModelInspectionReport nullInspect = empty.Inspect("a.obj");
+            Check(!nullInspect.InspectionSupported && nullInspect.ErrorCode == ModelErrorCode.UnexpectedError &&
+                  nullInspect.Summary.Contains("未返回检测报告"),
+                "S1: 编解码器 Inspect 返回 null 时注册表应返回 UnexpectedError 的不支持报告");
+
+            writeOnly.WriteHandler = (doc, outPath, options) => throw new InvalidOperationException("selftest write boom");
+            ModelWriteResult thrownWrite = empty.Write(document, @"C:\out\c.dae");
+            Check(!thrownWrite.Success && thrownWrite.ErrorCode == ModelErrorCode.UnexpectedError &&
+                  thrownWrite.Message.Contains("InvalidOperationException") && thrownWrite.Message.Contains("selftest write boom"),
+                "S1: 编解码器 Write 抛出异常时注册表应兜底为 UnexpectedError");
+            writeOnly.WriteHandler = (doc, outPath, options) => null;
+            ModelWriteResult nullWrite = empty.Write(document, @"C:\out\c.dae");
+            Check(!nullWrite.Success && nullWrite.ErrorCode == ModelErrorCode.UnexpectedError &&
+                  nullWrite.Message.Contains("未返回写入结果"),
+                "S1: 编解码器 Write 返回 null 时注册表应兜底为 UnexpectedError");
+            writeOnly.WriteHandler = (doc, outPath, options) => ModelWriteResult.Failed(ModelErrorCode.OutputFileExists, "输出已存在");
+            ModelWriteResult passthroughWrite = empty.Write(document, @"C:\out\c.dae");
+            Check(!passthroughWrite.Success && passthroughWrite.ErrorCode == ModelErrorCode.OutputFileExists &&
+                  passthroughWrite.Message == "输出已存在",
+                "S1: 编解码器返回的写入 Failed 结果应由注册表原样透传");
+        }
+
+        private static bool Throws<TException>(Action action) where TException : Exception
+        {
+            try
+            {
+                action();
+                return false;
+            }
+            catch (TException)
+            {
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private sealed class StubModelCodec : IModelCodec
+        {
+            public StubModelCodec(string formatId, string[] extensions, ModelCapabilities capabilities)
+            {
+                FormatId = formatId;
+                Extensions = extensions;
+                Capabilities = capabilities;
+            }
+
+            public string FormatId { get; }
+            public IReadOnlyList<string> Extensions { get; }
+            public ModelCapabilities Capabilities { get; }
+            public bool? CanReadOverride { get; set; }
+            public bool? CanWriteOverride { get; set; }
+            public Func<string, ModelReadResult> ReadHandler { get; set; }
+            public Func<string, ModelInspectionReport> InspectHandler { get; set; }
+            public Func<ModelDocument, string, ModelWriteOptions, ModelWriteResult> WriteHandler { get; set; }
+            public int ReadCalls { get; private set; }
+            public int InspectCalls { get; private set; }
+            public int WriteCalls { get; private set; }
+            public ModelWriteOptions LastWriteOptions { get; set; }
+
+            public bool CanRead(string extension)
+            {
+                if (CanReadOverride.HasValue)
+                {
+                    return CanReadOverride.Value;
+                }
+
+                return Capabilities.Has(ModelCapabilities.Read) && ContainsExtension(extension);
+            }
+
+            public bool CanWrite(string extension)
+            {
+                if (CanWriteOverride.HasValue)
+                {
+                    return CanWriteOverride.Value;
+                }
+
+                return Capabilities.Has(ModelCapabilities.Write) && ContainsExtension(extension);
+            }
+
+            public ModelReadResult Read(string fullPath)
+            {
+                ReadCalls++;
+                if (ReadHandler == null)
+                {
+                    throw new InvalidOperationException("stub Read 未配置");
+                }
+
+                return ReadHandler(fullPath);
+            }
+
+            public ModelInspectionReport Inspect(string fullPath)
+            {
+                InspectCalls++;
+                if (InspectHandler == null)
+                {
+                    throw new InvalidOperationException("stub Inspect 未配置");
+                }
+
+                return InspectHandler(fullPath);
+            }
+
+            public ModelWriteResult Write(ModelDocument document, string outputPath, ModelWriteOptions options)
+            {
+                WriteCalls++;
+                if (WriteHandler == null)
+                {
+                    throw new InvalidOperationException("stub Write 未配置");
+                }
+
+                return WriteHandler(document, outputPath, options);
+            }
+
+            private bool ContainsExtension(string extension)
+            {
+                if (Extensions == null || Extensions.Count == 0 || string.IsNullOrWhiteSpace(extension))
+                {
+                    return false;
+                }
+
+                string normalized = extension.Trim().ToLowerInvariant();
+                if (!normalized.StartsWith(".", StringComparison.Ordinal))
+                {
+                    normalized = "." + normalized;
+                }
+
+                for (int i = 0; i < Extensions.Count; i++)
+                {
+                    string declared = Extensions[i];
+                    if (string.IsNullOrWhiteSpace(declared))
+                    {
+                        continue;
+                    }
+
+                    string declaredNormalized = declared.Trim().ToLowerInvariant();
+                    if (!declaredNormalized.StartsWith(".", StringComparison.Ordinal))
+                    {
+                        declaredNormalized = "." + declaredNormalized;
+                    }
+
+                    if (string.Equals(declaredNormalized, normalized, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
         }
 
         private sealed class DeletingModelReader : IAssetInfoReader
