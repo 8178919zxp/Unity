@@ -14,6 +14,17 @@ namespace AssetRepairTool.Import
         private readonly Dictionary<ModuleType, IAssetInfoReader> _readers =
             new Dictionary<ModuleType, IAssetInfoReader>();
 
+        /// <summary>创建并注册四个模块的真实基础信息读取器。</summary>
+        public static AssetInfoReaderRegistry CreateDefault()
+        {
+            var registry = new AssetInfoReaderRegistry();
+            registry.Register(ModuleType.Model3D, new ModelInfoReader());
+            registry.Register(ModuleType.Audio, new AudioInfoReader());
+            registry.Register(ModuleType.Image, new ImageInfoReader());
+            registry.Register(ModuleType.Skybox, new SkyboxInfoReader());
+            return registry;
+        }
+
         /// <summary>为指定模块注册（或替换）读取器。</summary>
         public void Register(ModuleType moduleType, IAssetInfoReader reader)
         {

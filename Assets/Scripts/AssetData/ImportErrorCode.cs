@@ -23,6 +23,9 @@ namespace AssetRepairTool.AssetData
         /// <summary>文件扩展名不在当前模块支持范围内。</summary>
         UnsupportedFormat,
 
+        /// <summary>文件容器/编码方式暂不支持（例如非 PCM/IEEE Float 的 WAV 压缩编码）。</summary>
+        UnsupportedEncoding,
+
         /// <summary>该文件已存在于当前模块列表中。</summary>
         Duplicate,
 
