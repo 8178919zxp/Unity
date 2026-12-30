@@ -86,6 +86,7 @@ namespace AssetRepairTool.EditorTools
                 TestTaskGateAndSnapshots(logging);
                 TestModelDomain();
                 TestObjModelCodec();
+                TestObjModelCodecWrite();
 
                 Check(changedModules.Contains(ModuleType.Model3D), "Model3D 列表变更事件应被触发");
                 Check(changedModules.Contains(ModuleType.Audio), "Audio 列表变更事件应被触发");
@@ -1558,15 +1559,16 @@ namespace AssetRepairTool.EditorTools
                   codec.Capabilities.Has(ModelCapabilities.Materials) &&
                   codec.Capabilities.Has(ModelCapabilities.Hierarchy),
                 "S2: OBJ 原型应声明 Recognize/Read/Inspect 与网格/法线/UV/材质/层级能力");
-            Check(!codec.Capabilities.Has(ModelCapabilities.Write) &&
+            Check(codec.Capabilities.Has(ModelCapabilities.Write) &&
                   !codec.Capabilities.Has(ModelCapabilities.Textures) &&
                   !codec.Capabilities.Has(ModelCapabilities.Skins) &&
                   !codec.Capabilities.Has(ModelCapabilities.Animations),
-                "S2: OBJ 原型不得声明 Write/Textures/Skins/Animations 能力");
+                "S2: OBJ 编解码器应声明 Write，但不得声明 Textures/Skins/Animations（不支持的导出内容）");
             Check(codec.CanRead(".obj") && codec.CanRead("OBJ") && codec.CanRead(" .Obj ") &&
                   !codec.CanRead(".fbx") && !codec.CanRead("") && !codec.CanRead(null) &&
-                  !codec.CanWrite(".obj") && !codec.CanWrite("obj"),
-                "S2: CanRead 应只接受 .obj（大小写/空白兼容），CanWrite 应始终 false");
+                  codec.CanWrite(".obj") && codec.CanWrite("OBJ") && codec.CanWrite("obj") &&
+                  !codec.CanWrite(".fbx") && !codec.CanWrite("") && !codec.CanWrite(null),
+                "S2: CanRead/CanWrite 应只接受 .obj（大小写/空白兼容）");
 
             var registry = new ModelCodecRegistry();
             registry.Register(codec);
@@ -1765,17 +1767,6 @@ namespace AssetRepairTool.EditorTools
             Check(!dirRead.Success && dirRead.ErrorCode == ModelErrorCode.InvalidPath,
                 "S2: 目录路径读取应返回 InvalidPath");
 
-            // ---------- 写入未实现（不声明能力，也不产生文件） ----------
-            string writeProbe = Path.Combine(Path.GetTempPath(), "obj-s2-write-probe-" + Guid.NewGuid().ToString("N") + ".obj");
-            ModelWriteResult directWrite = codec.Write(basicDoc, writeProbe, ModelWriteOptions.Default);
-            Check(!directWrite.Success && directWrite.ErrorCode == ModelErrorCode.UnsupportedCapability &&
-                  !File.Exists(writeProbe),
-                "S2: ObjModelCodec.Write 应返回 UnsupportedCapability 且不创建任何文件");
-            ModelWriteResult registryWrite = registry.Write(basicDoc, writeProbe);
-            Check(!registryWrite.Success && registryWrite.ErrorCode == ModelErrorCode.UnsupportedCapability &&
-                  !File.Exists(writeProbe),
-                "S2: 通过注册表写入 OBJ 应因未声明 Write 能力被拒绝且不创建文件");
-
             // ---------- NodeIndex / MaterialLibraryReferences 增量字段校验 ----------
             Check(Throws<ArgumentOutOfRangeException>(() =>
                 {
@@ -1868,6 +1859,531 @@ namespace AssetRepairTool.EditorTools
                     Debug.LogWarning("[ReaderSelfTest] S2 临时目录清理失败：" + ex.Message);
                 }
             }
+        }
+
+        // ------------------------------------------------------------------ 第四阶段 S2 第二步：OBJ 写入与读写往返
+        private static void TestObjModelCodecWrite()
+        {
+            var codec = new ObjModelCodec();
+            string tempRoot = Path.Combine(Path.GetTempPath(), "asset-repair-obj-s2-write-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempRoot);
+            try
+            {
+                // ---------- 真实夹具往返：导出 -> 重新读取，比较语义（不比较文本逐字节） ----------
+                string basicDir = Path.Combine(tempRoot, "rt-basic");
+                Directory.CreateDirectory(basicDir);
+                string basicOutPath = Path.Combine(basicDir, "obj_basic_out.obj");
+                ModelReadResult basicSrc = codec.Read(ObjFixture("obj_basic.obj"));
+                ModelWriteResult basicWrite = codec.Write(basicSrc.Document, basicOutPath, ModelWriteOptions.Default);
+                Check(basicSrc.Success && basicWrite.Success && basicWrite.ErrorCode == ModelErrorCode.None &&
+                      basicWrite.OutputPath == Path.GetFullPath(basicOutPath) &&
+                      File.Exists(basicOutPath) && basicWrite.Message.Contains("已导出 OBJ"),
+                    $"S2-W: 基础 OBJ 应导出成功并返回实际输出路径，实际：{basicWrite.ErrorCode} / {basicWrite.Message}");
+                ModelReadResult basicBack = basicWrite.Success ? codec.Read(basicOutPath) : null;
+                Check(basicBack != null && basicBack.Success && SameObjSemantics(basicSrc.Document, basicBack.Document),
+                    "S2-W: 基础 OBJ 导出后重新读取的几何/层级/材质语义应与原文档一致（含多个对象、分组、多个材质）");
+                Check(basicWrite.Success && basicWrite.Message.Contains("原 mtllib 引用（2 个）未原样写回"),
+                    "S2-W: 导出成功信息应说明原 mtllib 引用未原样写回");
+                string basicOutText = basicWrite.Success ? File.ReadAllText(basicOutPath, Encoding.UTF8) : string.Empty;
+                Check(basicOutText.Contains("mtllib obj_basic_out.mtl") &&
+                      !basicOutText.Contains("materials.mtl") && !basicOutText.Contains("extra_library.mtl"),
+                    "S2-W: 导出 OBJ 应引用本次生成的配套 MTL，不得无条件写回不存在的原 mtllib 引用");
+                string basicMtlPath = Path.Combine(basicDir, "obj_basic_out.mtl");
+                string basicMtlText = File.Exists(basicMtlPath) ? File.ReadAllText(basicMtlPath, Encoding.UTF8) : string.Empty;
+                Check(basicMtlText.Contains("newmtl mat_front") && basicMtlText.Contains("newmtl mat_side") &&
+                      basicMtlText.Contains("Kd "),
+                    "S2-W: 文档含材质时应生成配套 MTL（仅 newmtl 与 Kd）");
+                Check(NoTempFiles(basicDir), "S2-W: 基础 OBJ 导出后不应残留临时文件");
+
+                string[] roundtripFixtures = { "obj_negative_indices.obj", "obj_polygon.obj", "obj_missing_attributes.obj" };
+                foreach (string fixtureName in roundtripFixtures)
+                {
+                    string outDir = Path.Combine(tempRoot, "rt-" + fixtureName.Replace(".obj", string.Empty));
+                    Directory.CreateDirectory(outDir);
+                    string outPath = Path.Combine(outDir, fixtureName.Replace(".obj", "_out.obj"));
+                    ModelReadResult src = codec.Read(ObjFixture(fixtureName));
+                    ModelWriteResult wrote = codec.Write(src.Document, outPath, ModelWriteOptions.Default);
+                    ModelReadResult back = wrote.Success ? codec.Read(outPath) : null;
+                    Check(src.Success && wrote.Success && back != null && back.Success &&
+                          SameObjSemantics(src.Document, back.Document) && NoTempFiles(outDir),
+                        $"S2-W: {fixtureName} 导出后重新读取的语义应与原文档一致，实际：{wrote.ErrorCode} / {wrote.Message}");
+                }
+
+                // 负索引源文件写出时应统一为正索引（解析阶段已转为 0 基下标）
+                string negativeOut = Path.Combine(tempRoot, "rt-obj_negative_indices", "obj_negative_indices_out.obj");
+                bool negativeFaceLine = false;
+                if (File.Exists(negativeOut))
+                {
+                    foreach (string line in File.ReadAllText(negativeOut, Encoding.UTF8).Split('\n'))
+                    {
+                        if (line.StartsWith("f ", StringComparison.Ordinal) && line.IndexOf('-') >= 0)
+                        {
+                            negativeFaceLine = true;
+                        }
+                    }
+                }
+
+                Check(File.Exists(negativeOut) && !negativeFaceLine,
+                    "S2-W: 负索引解析为 0 基下标后，写出的面索引应统一为正索引且无索引错乱");
+
+                // 多边形写出后仍保留原始角点数量与顺序
+                string polygonOut = Path.Combine(tempRoot, "rt-obj_polygon", "obj_polygon_out.obj");
+                ModelReadResult polygonBack = File.Exists(polygonOut) ? codec.Read(polygonOut) : null;
+                Check(polygonBack != null && polygonBack.Success &&
+                      polygonBack.Document.Meshes[0].Faces.Count == 2 &&
+                      polygonBack.Document.Meshes[0].Faces[0].PositionIndices.Length == 5 &&
+                      polygonBack.Document.Meshes[0].Faces[1].PositionIndices.Length == 6 &&
+                      SequenceEqual(polygonBack.Document.Meshes[0].Faces[0].PositionIndices, 0, 1, 2, 3, 4),
+                    "S2-W: 多边形写出后重新读取仍应保留 5/6 角点及原始顺序，不得被三角化");
+
+                // ---------- 中文输出目录与中文文件名 ----------
+                string chineseDir = Path.Combine(tempRoot, "中文 输出 目录");
+                Directory.CreateDirectory(chineseDir);
+                ModelReadResult chineseSrc = codec.Read(ObjFixture("obj_中文路径.obj"));
+                string chineseOut = Path.Combine(chineseDir, "导出模型.obj");
+                ModelWriteResult chineseWrite = codec.Write(chineseSrc.Document, chineseOut, ModelWriteOptions.Default);
+                ModelReadResult chineseBack = chineseWrite.Success ? codec.Read(chineseOut) : null;
+                Check(chineseWrite.Success && chineseBack != null && chineseBack.Success &&
+                      SameObjSemantics(chineseSrc.Document, chineseBack.Document) &&
+                      File.Exists(Path.Combine(chineseDir, "导出模型.mtl")) && NoTempFiles(chineseDir),
+                    $"S2-W: 中文输出目录与中文文件名应可导出并保持名称，实际：{chineseWrite.ErrorCode} / {chineseWrite.Message}");
+
+                // ---------- 自建文档：浮点精度、材质顺序（含未引用材质）、Kd 写出 ----------
+                string constructedDir = Path.Combine(tempRoot, "constructed");
+                Directory.CreateDirectory(constructedDir);
+                var constructed = new ModelDocument("obj", codec.Capabilities);
+                var cMesh = new ModelMesh { Name = "constructed" };
+                cMesh.Positions.Add(new ModelVector3(1.2345678f, -2.3456788f, 3.456789f));
+                cMesh.Positions.Add(new ModelVector3(0f, 0.1f, 0f));
+                cMesh.Positions.Add(new ModelVector3(1000000f, 0.000001234567f, 42f));
+                cMesh.TexCoords.Add(new ModelVector2(0.123456789f, 0.987654321f));
+                cMesh.Normals.Add(new ModelVector3(0.33333334f, -0.6666667f, 0.5f));
+                cMesh.Faces.Add(new ModelFace(new[] { 0, 1, 2 }, new[] { 0, 0, 0 }, new[] { 0, 0, 0 }, 2));
+                constructed.Meshes.Add(cMesh);
+                constructed.Materials.Add(new ModelMaterial { Name = "A" });
+                constructed.Materials.Add(new ModelMaterial { Name = "B" }); // 未被任何面引用
+                constructed.Materials.Add(new ModelMaterial { Name = "C", DiffuseColor = new ModelVector3(0.25f, 0.5f, 0.75f) });
+
+                string cPath = Path.Combine(constructedDir, "constructed.obj");
+                ModelWriteResult cWrite = codec.Write(constructed, cPath, ModelWriteOptions.Default);
+                string cText = cWrite.Success ? File.ReadAllText(cPath, Encoding.UTF8) : string.Empty;
+                int idxA = cText.IndexOf("usemtl A", StringComparison.Ordinal);
+                int idxB = cText.IndexOf("usemtl B", StringComparison.Ordinal);
+                int idxC = cText.IndexOf("usemtl C", StringComparison.Ordinal);
+                Check(cWrite.Success && idxA >= 0 && idxB > idxA && idxC > idxB,
+                    "S2-W: 应保留材质原始列表顺序（含未被面引用的材质），避免重新读取后材质顺序改变");
+                ModelReadResult cBack = cWrite.Success ? codec.Read(cPath) : null;
+                Check(cBack != null && cBack.Success && SameObjSemantics(constructed, cBack.Document) &&
+                      cBack.Document.Meshes[0].Positions[0].X == 1.2345678f &&
+                      cBack.Document.Meshes[0].Positions[2].Y == 0.000001234567f &&
+                      cBack.Document.Meshes[0].TexCoords[0].Y == 0.987654321f &&
+                      cBack.Document.Meshes[0].Normals[0].Y == -0.6666667f &&
+                      cBack.Document.Materials[0].Name == "A" && cBack.Document.Materials[1].Name == "B" &&
+                      cBack.Document.Materials[2].Name == "C" && cBack.Document.Meshes[0].Faces[0].MaterialIndex == 2,
+                    "S2-W: 自建文档导出后应精确往返浮点数值、材质顺序与面材质引用");
+                string cMtlPath = Path.Combine(constructedDir, "constructed.mtl");
+                string cMtlText = File.Exists(cMtlPath) ? File.ReadAllText(cMtlPath, Encoding.UTF8) : string.Empty;
+                Check(cMtlText.Contains("newmtl A") && cMtlText.Contains("newmtl B") && cMtlText.Contains("newmtl C") &&
+                      cMtlText.Contains("Kd 0.25 0.5 0.75"),
+                    "S2-W: 配套 MTL 应按材质顺序写出 newmtl 与 Kd");
+
+                // ---------- 纹理引用：不导出但明确报告限制，不复制纹理 ----------
+                string texDir = Path.Combine(tempRoot, "texture");
+                Directory.CreateDirectory(texDir);
+                var texDoc = NewSimpleObjDocument(codec.Capabilities, out ModelMesh texMesh);
+                texMesh.Faces.Clear();
+                texMesh.Faces.Add(new ModelFace(new[] { 0, 1, 2 }, null, null, 0));
+                texDoc.Materials.Add(new ModelMaterial { Name = "wood", DiffuseTextureIndex = 0 });
+                texDoc.Textures.Add(new ModelTexture { Name = "diffuse", Path = "textures/wood.png" });
+                string texOut = Path.Combine(texDir, "wood.obj");
+                ModelWriteResult texWrite = codec.Write(texDoc, texOut, ModelWriteOptions.Default);
+                string texMtlPath = Path.Combine(texDir, "wood.mtl");
+                string texMtlText = File.Exists(texMtlPath) ? File.ReadAllText(texMtlPath, Encoding.UTF8) : string.Empty;
+                string texObjText = File.Exists(texOut) ? File.ReadAllText(texOut, Encoding.UTF8) : string.Empty;
+                Check(texWrite.Success && texWrite.Message.Contains("纹理") && texWrite.Message.Contains("未导出") &&
+                      File.Exists(texOut) && File.Exists(texMtlPath) &&
+                      !texObjText.Contains("map_Kd") && !texMtlText.Contains("map_") &&
+                      !Directory.Exists(Path.Combine(texDir, "textures")) && Directory.GetFiles(texDir).Length == 2,
+                    "S2-W: 纹理引用不导出时应明确报告限制，不写 map_Kd、不复制纹理文件且不残留临时文件");
+
+                // ---------- 仅 mtllib 引用、无材质：不得写 mtllib，也不生成 MTL ----------
+                string refsDir = Path.Combine(tempRoot, "refs");
+                Directory.CreateDirectory(refsDir);
+                var refsDoc = NewSimpleObjDocument(codec.Capabilities, out _);
+                refsDoc.MaterialLibraryReferences.Add("old.mtl");
+                refsDoc.MaterialLibraryReferences.Add("other.mtl");
+                string refsOut = Path.Combine(refsDir, "norefs.obj");
+                ModelWriteResult refsWrite = codec.Write(refsDoc, refsOut, ModelWriteOptions.Default);
+                string refsText = refsWrite.Success ? File.ReadAllText(refsOut, Encoding.UTF8) : string.Empty;
+                Check(refsWrite.Success && !refsText.Contains("mtllib") && !refsText.Contains("old.mtl") &&
+                      refsWrite.Message.Contains("未写出 mtllib") &&
+                      !File.Exists(Path.Combine(refsDir, "norefs.mtl")) && Directory.GetFiles(refsDir).Length == 1,
+                    "S2-W: 文档无材质时不应写出 mtllib，避免引用不存在的材质库文件，并说明原引用未写回");
+
+                // ---------- 异常输入与校验失败：明确错误码，不留下输出文件 ----------
+                string errDir = Path.Combine(tempRoot, "errors");
+                Directory.CreateDirectory(errDir);
+                string errOut = Path.Combine(errDir, "invalid.obj");
+
+                ModelWriteResult nullDocWrite = codec.Write(null, errOut, null);
+                Check(!nullDocWrite.Success && nullDocWrite.ErrorCode == ModelErrorCode.InvalidData && !File.Exists(errOut),
+                    "S2-W: null 文档应返回 InvalidData 且不创建文件");
+
+                ModelWriteResult nullOptionsWrite = codec.Write(NewSimpleObjDocument(codec.Capabilities, out _), Path.Combine(errDir, "null_options.obj"), null);
+                Check(nullOptionsWrite.Success && File.Exists(Path.Combine(errDir, "null_options.obj")),
+                    "S2-W: options 为 null 时应按默认选项正常导出");
+
+                var emptyDoc = new ModelDocument("obj", codec.Capabilities);
+                ModelWriteResult emptyDocWrite = codec.Write(emptyDoc, errOut, ModelWriteOptions.Default);
+                Check(!emptyDocWrite.Success && emptyDocWrite.ErrorCode == ModelErrorCode.InvalidData &&
+                      emptyDocWrite.Message.Contains("空") && !File.Exists(errOut),
+                    "S2-W: 空文档（无网格）应返回 InvalidData 并拒绝导出");
+
+                var emptyMeshDoc = new ModelDocument("obj", codec.Capabilities);
+                emptyMeshDoc.Meshes.Add(new ModelMesh());
+                ModelWriteResult emptyMeshWrite = codec.Write(emptyMeshDoc, errOut, ModelWriteOptions.Default);
+                Check(!emptyMeshWrite.Success && emptyMeshWrite.ErrorCode == ModelErrorCode.InvalidData &&
+                      emptyMeshWrite.Message.Contains("没有顶点或面") && !File.Exists(errOut),
+                    "S2-W: 空网格（无顶点/面无数据）应返回 InvalidData");
+
+                var multiMeshDoc = NewSimpleObjDocument(codec.Capabilities, out _);
+                multiMeshDoc.Meshes.Add(new ModelMesh());
+                ModelWriteResult multiMeshWrite = codec.Write(multiMeshDoc, errOut, ModelWriteOptions.Default);
+                Check(!multiMeshWrite.Success && multiMeshWrite.ErrorCode == ModelErrorCode.InvalidData &&
+                      multiMeshWrite.Message.Contains("单网格") && !File.Exists(errOut),
+                    "S2-W: 多网格文档无法无损写出，应返回 InvalidData 并说明原因");
+
+                var nanDoc = NewSimpleObjDocument(codec.Capabilities, out ModelMesh nanMesh);
+                nanMesh.Positions[0] = new ModelVector3(float.NaN, 0f, 0f);
+                ModelWriteResult nanWrite = codec.Write(nanDoc, errOut, ModelWriteOptions.Default);
+                Check(!nanWrite.Success && nanWrite.ErrorCode == ModelErrorCode.InvalidData &&
+                      nanWrite.Message.Contains("NaN") && !File.Exists(errOut),
+                    "S2-W: 顶点含 NaN 应返回 InvalidData，不得写出无效 OBJ");
+
+                var infDoc = NewSimpleObjDocument(codec.Capabilities, out ModelMesh infMesh);
+                infMesh.Normals.Add(new ModelVector3(float.PositiveInfinity, 0f, 0f));
+                ModelWriteResult infWrite = codec.Write(infDoc, errOut, ModelWriteOptions.Default);
+                Check(!infWrite.Success && infWrite.ErrorCode == ModelErrorCode.InvalidData &&
+                      infWrite.Message.Contains("Infinity") && !File.Exists(errOut),
+                    "S2-W: 法线含 Infinity 应返回 InvalidData");
+
+                var badIndexDoc = NewSimpleObjDocument(codec.Capabilities, out ModelMesh badIndexMesh);
+                badIndexMesh.Faces.Clear();
+                badIndexMesh.Faces.Add(new ModelFace(new[] { 0, 1, 5 }));
+                ModelWriteResult badIndexWrite = codec.Write(badIndexDoc, errOut, ModelWriteOptions.Default);
+                Check(!badIndexWrite.Success && badIndexWrite.ErrorCode == ModelErrorCode.InvalidData &&
+                      badIndexWrite.Message.Contains("超出顶点列表范围") && !File.Exists(errOut),
+                    "S2-W: 面顶点索引越界应返回 InvalidData");
+
+                var dupMatDoc = NewSimpleObjDocument(codec.Capabilities, out _);
+                dupMatDoc.Materials.Add(new ModelMaterial { Name = "dup" });
+                dupMatDoc.Materials.Add(new ModelMaterial { Name = "dup" });
+                ModelWriteResult dupMatWrite = codec.Write(dupMatDoc, errOut, ModelWriteOptions.Default);
+                Check(!dupMatWrite.Success && dupMatWrite.ErrorCode == ModelErrorCode.InvalidData &&
+                      dupMatWrite.Message.Contains("重复") && !File.Exists(errOut),
+                    "S2-W: 重复材质名（OBJ 按名称引用）应返回 InvalidData");
+
+                var hashMatDoc = NewSimpleObjDocument(codec.Capabilities, out _);
+                hashMatDoc.Materials.Add(new ModelMaterial { Name = "bad#name" });
+                ModelWriteResult hashMatWrite = codec.Write(hashMatDoc, errOut, ModelWriteOptions.Default);
+                Check(!hashMatWrite.Success && hashMatWrite.ErrorCode == ModelErrorCode.InvalidData &&
+                      hashMatWrite.Message.Contains("注释") && !File.Exists(errOut),
+                    "S2-W: 含 '#' 的名称会被解析为注释，应返回 InvalidData");
+
+                var badNodeNameDoc = NewSimpleObjDocument(codec.Capabilities, out _);
+                badNodeNameDoc.Hierarchy.Add(new ModelNode { Name = "line1\nline2", ParentIndex = -1, MeshIndex = 0 });
+                ModelWriteResult badNodeNameWrite = codec.Write(badNodeNameDoc, errOut, ModelWriteOptions.Default);
+                Check(!badNodeNameWrite.Success && badNodeNameWrite.ErrorCode == ModelErrorCode.InvalidData &&
+                      badNodeNameWrite.Message.Contains("换行") && !File.Exists(errOut),
+                    "S2-W: 节点名称含换行符应返回 InvalidData");
+
+                var backtrackDoc = NewSimpleObjDocument(codec.Capabilities, out ModelMesh backtrackMesh);
+                backtrackDoc.Hierarchy.Add(new ModelNode { Name = "A", ParentIndex = -1, MeshIndex = 0 });
+                backtrackDoc.Hierarchy.Add(new ModelNode { Name = "B", ParentIndex = -1, MeshIndex = 0 });
+                backtrackMesh.Faces.Clear();
+                backtrackMesh.Faces.Add(new ModelFace(new[] { 0, 1, 2 }) { NodeIndex = 0 });
+                backtrackMesh.Faces.Add(new ModelFace(new[] { 0, 1, 2 }) { NodeIndex = 1 });
+                backtrackMesh.Faces.Add(new ModelFace(new[] { 0, 1, 2 }) { NodeIndex = 0 });
+                ModelWriteResult backtrackWrite = codec.Write(backtrackDoc, errOut, ModelWriteOptions.Default);
+                Check(!backtrackWrite.Success && backtrackWrite.ErrorCode == ModelErrorCode.InvalidData &&
+                      backtrackWrite.Message.Contains("回退") && !File.Exists(errOut),
+                    "S2-W: 面节点归属回退到旧节点（OBJ o/g 无法无损表达）应返回 InvalidData");
+
+                var matBacktrackDoc = NewSimpleObjDocument(codec.Capabilities, out ModelMesh matBacktrackMesh);
+                matBacktrackDoc.Materials.Add(new ModelMaterial { Name = "m" });
+                matBacktrackMesh.Faces.Clear();
+                matBacktrackMesh.Faces.Add(new ModelFace(new[] { 0, 1, 2 }, null, null, 0));
+                matBacktrackMesh.Faces.Add(new ModelFace(new[] { 0, 1, 2 }, null, null, -1));
+                ModelWriteResult matBacktrackWrite = codec.Write(matBacktrackDoc, errOut, ModelWriteOptions.Default);
+                Check(!matBacktrackWrite.Success && matBacktrackWrite.ErrorCode == ModelErrorCode.InvalidData &&
+                      matBacktrackWrite.Message.Contains("无材质面") && !File.Exists(errOut),
+                    "S2-W: 已使用材质后又出现无材质面（OBJ 无恢复无材质状态指令）应返回 InvalidData");
+
+                // ---------- 输出路径与源文件保护 ----------
+                var pathDoc = NewSimpleObjDocument(codec.Capabilities, out _);
+                ModelWriteResult emptyPathWrite = codec.Write(pathDoc, "  ", ModelWriteOptions.Default);
+                Check(!emptyPathWrite.Success && emptyPathWrite.ErrorCode == ModelErrorCode.InvalidOutputPath,
+                    "S2-W: 空白输出路径应返回 InvalidOutputPath");
+
+                ModelWriteResult nonObjWrite = codec.Write(pathDoc, Path.Combine(tempRoot, "bad.fbx"), ModelWriteOptions.Default);
+                Check(!nonObjWrite.Success && nonObjWrite.ErrorCode == ModelErrorCode.UnsupportedFormat && !File.Exists(Path.Combine(tempRoot, "bad.fbx")),
+                    "S2-W: 非 .obj 输出路径应返回 UnsupportedFormat 且不创建文件");
+
+                ModelWriteResult dirTargetWrite = codec.Write(pathDoc, errDir, ModelWriteOptions.Default);
+                Check(!dirTargetWrite.Success && dirTargetWrite.ErrorCode == ModelErrorCode.InvalidOutputPath &&
+                      dirTargetWrite.Message.Contains("目录"),
+                    "S2-W: 输出路径指向目录应返回 InvalidOutputPath");
+
+                ModelWriteResult missingDirWrite = codec.Write(pathDoc, Path.Combine(tempRoot, "no-such-dir", "a.obj"), ModelWriteOptions.Default);
+                Check(!missingDirWrite.Success && missingDirWrite.ErrorCode == ModelErrorCode.InvalidOutputPath &&
+                      missingDirWrite.Message.Contains("不存在"),
+                    "S2-W: 输出目录不存在应返回 InvalidOutputPath");
+
+                string spaceDir = Path.Combine(tempRoot, "space");
+                Directory.CreateDirectory(spaceDir);
+                var spaceDoc = NewSimpleObjDocument(codec.Capabilities, out ModelMesh spaceMesh);
+                spaceDoc.Materials.Add(new ModelMaterial { Name = "m" });
+                spaceMesh.Faces.Clear();
+                spaceMesh.Faces.Add(new ModelFace(new[] { 0, 1, 2 }, null, null, 0));
+                ModelWriteResult spaceWrite = codec.Write(spaceDoc, Path.Combine(spaceDir, "has space.obj"), ModelWriteOptions.Default);
+                Check(!spaceWrite.Success && spaceWrite.ErrorCode == ModelErrorCode.InvalidOutputPath &&
+                      spaceWrite.Message.Contains("mtllib") && Directory.GetFiles(spaceDir).Length == 0,
+                    "S2-W: 含空白字符的输出文件名在有材质时会产生无法重新解析的 mtllib，应明确拒绝");
+
+                string protectDir = Path.Combine(tempRoot, "source with space");
+                Directory.CreateDirectory(protectDir);
+                string protectSource = Path.Combine(protectDir, "model.obj");
+                File.WriteAllText(protectSource, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", new UTF8Encoding(false));
+                var protectDoc = NewSimpleObjDocument(codec.Capabilities, out _);
+                protectDoc.SourcePath = protectSource;
+
+                ModelWriteResult sameFileWrite = codec.Write(protectDoc, protectSource, new ModelWriteOptions { AllowOverwrite = true });
+                Check(!sameFileWrite.Success && sameFileWrite.ErrorCode == ModelErrorCode.InvalidOutputPath &&
+                      sameFileWrite.Message.Contains("相同") &&
+                      File.ReadAllText(protectSource, Encoding.UTF8).Contains("f 1 2 3"),
+                    "S2-W: 输出路径与源文件相同必须拒绝（即使 AllowOverwrite=true），源文件不得被修改");
+
+                ModelWriteResult sameDirWrite = codec.Write(protectDoc, Path.Combine(protectDir, "other.obj"), ModelWriteOptions.Default);
+                Check(!sameDirWrite.Success && sameDirWrite.ErrorCode == ModelErrorCode.InvalidOutputPath &&
+                      sameDirWrite.Message.Contains("源目录") && !File.Exists(Path.Combine(protectDir, "other.obj")),
+                    "S2-W: 输出到源文件所在目录必须拒绝，不得在原素材目录产生新文件");
+
+                string protectSubDir = Path.Combine(protectDir, "sub");
+                Directory.CreateDirectory(protectSubDir);
+                ModelWriteResult subDirWrite = codec.Write(protectDoc, Path.Combine(protectSubDir, "out.obj"), ModelWriteOptions.Default);
+                Check(!subDirWrite.Success && subDirWrite.ErrorCode == ModelErrorCode.InvalidOutputPath &&
+                      subDirWrite.Message.Contains("源目录") && Directory.GetFiles(protectSubDir).Length == 0,
+                    "S2-W: 输出到源文件子目录必须拒绝");
+
+                ModelWriteResult fixtureSameWrite = codec.Write(basicSrc.Document, ObjFixture("obj_basic.obj"), new ModelWriteOptions { AllowOverwrite = true });
+                Check(basicSrc.Success && !fixtureSameWrite.Success && fixtureSameWrite.ErrorCode == ModelErrorCode.InvalidOutputPath,
+                    "S2-W: 解析自测试夹具的文档写回源文件路径必须被拒绝");
+
+                // ---------- 已有文件覆盖策略 ----------
+                string owDir = Path.Combine(tempRoot, "overwrite");
+                Directory.CreateDirectory(owDir);
+                string owPath = Path.Combine(owDir, "a.obj");
+                ModelWriteResult owFirst = codec.Write(NewSimpleObjDocument(codec.Capabilities, out _), owPath, ModelWriteOptions.Default);
+                string owFirstText = owFirst.Success ? File.ReadAllText(owPath, Encoding.UTF8) : string.Empty;
+                ModelWriteResult owSecond = codec.Write(NewSimpleObjDocument(codec.Capabilities, out _), owPath, ModelWriteOptions.Default);
+                Check(owFirst.Success && !owSecond.Success && owSecond.ErrorCode == ModelErrorCode.OutputFileExists &&
+                      File.ReadAllText(owPath, Encoding.UTF8) == owFirstText,
+                    "S2-W: 默认不允许覆盖已存在输出文件（OutputFileExists），已有文件内容保持不变");
+
+                var owDoc = NewSimpleObjDocument(codec.Capabilities, out ModelMesh owMesh);
+                owMesh.Positions.Add(new ModelVector3(9f, 9f, 9f));
+                ModelWriteResult owOverwrite = codec.Write(owDoc, owPath, new ModelWriteOptions { AllowOverwrite = true });
+                ModelReadResult owBack = owOverwrite.Success ? codec.Read(owPath) : null;
+                Check(owOverwrite.Success && owBack != null && owBack.Success &&
+                      owBack.Document.Meshes[0].Positions.Count == 4 && NoTempFiles(owDir),
+                    "S2-W: AllowOverwrite=true 时应成功覆盖并写入新内容，且不残留临时/备份文件");
+
+                string mtlBlockDir = Path.Combine(tempRoot, "mtl-block");
+                Directory.CreateDirectory(mtlBlockDir);
+                string mtlBlockBase = Path.Combine(mtlBlockDir, "blocked");
+                File.WriteAllText(mtlBlockBase + ".mtl", "existing mtl", new UTF8Encoding(false));
+                var mtlBlockDoc = NewSimpleObjDocument(codec.Capabilities, out ModelMesh mtlBlockMesh);
+                mtlBlockDoc.Materials.Add(new ModelMaterial { Name = "m" });
+                mtlBlockMesh.Faces.Clear();
+                mtlBlockMesh.Faces.Add(new ModelFace(new[] { 0, 1, 2 }, null, null, 0));
+                ModelWriteResult mtlBlockWrite = codec.Write(mtlBlockDoc, mtlBlockBase + ".obj", ModelWriteOptions.Default);
+                Check(!mtlBlockWrite.Success && mtlBlockWrite.ErrorCode == ModelErrorCode.OutputFileExists &&
+                      !File.Exists(mtlBlockBase + ".obj") &&
+                      File.ReadAllText(mtlBlockBase + ".mtl", Encoding.UTF8) == "existing mtl",
+                    "S2-W: 配套 MTL 已存在且未允许覆盖时应拒绝导出，不产生 OBJ 也不改动已有 MTL");
+
+                // ---------- 提交阶段 IO 失败（真实文件占用）：回滚且不留半成品 ----------
+                string lockDir = Path.Combine(tempRoot, "locked");
+                Directory.CreateDirectory(lockDir);
+                string lockPath = Path.Combine(lockDir, "locked.obj");
+                File.WriteAllText(lockPath, "ORIGINAL", new UTF8Encoding(false));
+                ModelWriteResult lockWrite;
+                using (var hold = new FileStream(lockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    lockWrite = codec.Write(NewSimpleObjDocument(codec.Capabilities, out _), lockPath, new ModelWriteOptions { AllowOverwrite = true });
+                }
+
+                Check(!lockWrite.Success && lockWrite.ErrorCode == ModelErrorCode.IoError &&
+                      File.ReadAllText(lockPath, Encoding.UTF8) == "ORIGINAL" &&
+                      Directory.GetFiles(lockDir).Length == 1 && NoTempFiles(lockDir),
+                    "S2-W: 输出文件被占用导致提交失败时应返回 IoError、保留原文件，且不残留临时/备份文件");
+
+                // ---------- 通过 ModelCodecRegistry 分派写入 ----------
+                var registry = new ModelCodecRegistry();
+                registry.Register(codec);
+                string regDir = Path.Combine(tempRoot, "registry");
+                Directory.CreateDirectory(regDir);
+                string regOut = Path.Combine(regDir, "via_registry.obj");
+                ModelWriteResult regWrite = registry.Write(basicSrc.Document, regOut, ModelWriteOptions.Default);
+                Check(regWrite.Success && File.Exists(regOut) && File.Exists(Path.Combine(regDir, "via_registry.mtl")) &&
+                      NoTempFiles(regDir),
+                    $"S2-W: 通过 ModelCodecRegistry.Write 应分派到 ObjModelCodec 并成功导出，实际：{regWrite.ErrorCode} / {regWrite.Message}");
+
+                // 错误用例输出路径始终未被创建
+                Check(!File.Exists(errOut), "S2-W: 所有校验失败用例都不得在输出路径留下文件");
+            }
+            finally
+            {
+                try
+                {
+                    Directory.Delete(tempRoot, true);
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning("[ReaderSelfTest] S2 写入临时目录清理失败：" + ex.Message);
+                }
+            }
+        }
+
+        private static ModelDocument NewSimpleObjDocument(ModelCapabilities capabilities, out ModelMesh mesh)
+        {
+            var document = new ModelDocument("obj", capabilities);
+            mesh = new ModelMesh { Name = "simple" };
+            mesh.Positions.Add(new ModelVector3(0f, 0f, 0f));
+            mesh.Positions.Add(new ModelVector3(1f, 0f, 0f));
+            mesh.Positions.Add(new ModelVector3(0f, 1f, 0f));
+            mesh.Faces.Add(new ModelFace(new[] { 0, 1, 2 }));
+            document.Meshes.Add(mesh);
+            return document;
+        }
+
+        private static bool NoTempFiles(string directory)
+        {
+            foreach (string file in Directory.GetFiles(directory))
+            {
+                string name = Path.GetFileName(file);
+                if (name.IndexOf(".tmp", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    name.IndexOf(".bak-", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// OBJ 语义对比：几何数值（精确相等）、面索引与顺序、节点/材质名称与顺序、面归属与材质引用。
+        /// 不比较：网格名称（输出后由输出文件名决定）、材质 Kd（读取器不解析 MTL）、纹理引用、mtllib 引用与警告。
+        /// </summary>
+        private static bool SameObjSemantics(ModelDocument expected, ModelDocument actual)
+        {
+            if (expected == null || actual == null)
+            {
+                return false;
+            }
+
+            if (expected.Meshes.Count != actual.Meshes.Count ||
+                expected.Hierarchy.Count != actual.Hierarchy.Count ||
+                expected.Materials.Count != actual.Materials.Count)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < expected.Hierarchy.Count; i++)
+            {
+                ModelNode a = expected.Hierarchy[i];
+                ModelNode b = actual.Hierarchy[i];
+                if (a == null || b == null || a.Name != b.Name || a.ParentIndex != b.ParentIndex || a.MeshIndex != b.MeshIndex)
+                {
+                    return false;
+                }
+            }
+
+            for (int i = 0; i < expected.Materials.Count; i++)
+            {
+                ModelMaterial a = expected.Materials[i];
+                ModelMaterial b = actual.Materials[i];
+                if (a == null || b == null || a.Name != b.Name)
+                {
+                    return false;
+                }
+
+                if (b.DiffuseTextureIndex != -1)
+                {
+                    return false;
+                }
+            }
+
+            for (int mi = 0; mi < expected.Meshes.Count; mi++)
+            {
+                ModelMesh a = expected.Meshes[mi];
+                ModelMesh b = actual.Meshes[mi];
+                if (a == null || b == null ||
+                    a.Positions.Count != b.Positions.Count ||
+                    a.TexCoords.Count != b.TexCoords.Count ||
+                    a.Normals.Count != b.Normals.Count ||
+                    a.Faces.Count != b.Faces.Count)
+                {
+                    return false;
+                }
+
+                for (int i = 0; i < a.Positions.Count; i++)
+                {
+                    ModelVector3 p = a.Positions[i];
+                    ModelVector3 q = b.Positions[i];
+                    if (p.X != q.X || p.Y != q.Y || p.Z != q.Z)
+                    {
+                        return false;
+                    }
+                }
+
+                for (int i = 0; i < a.TexCoords.Count; i++)
+                {
+                    ModelVector2 p = a.TexCoords[i];
+                    ModelVector2 q = b.TexCoords[i];
+                    if (p.X != q.X || p.Y != q.Y)
+                    {
+                        return false;
+                    }
+                }
+
+                for (int i = 0; i < a.Normals.Count; i++)
+                {
+                    ModelVector3 p = a.Normals[i];
+                    ModelVector3 q = b.Normals[i];
+                    if (p.X != q.X || p.Y != q.Y || p.Z != q.Z)
+                    {
+                        return false;
+                    }
+                }
+
+                for (int fi = 0; fi < a.Faces.Count; fi++)
+                {
+                    ModelFace fa = a.Faces[fi];
+                    ModelFace fb = b.Faces[fi];
+                    if (fa == null || fb == null ||
+                        fa.MaterialIndex != fb.MaterialIndex || fa.NodeIndex != fb.NodeIndex ||
+                        !SequenceEqual(fa.PositionIndices, fb.PositionIndices) ||
+                        !SequenceEqual(fa.TexCoordIndices, fb.TexCoordIndices) ||
+                        !SequenceEqual(fa.NormalIndices, fb.NormalIndices))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
         }
 
         private static void ExpectObjReadFailure(ObjModelCodec codec, string fixtureName, ModelErrorCode expectedCode, params string[] messageParts)

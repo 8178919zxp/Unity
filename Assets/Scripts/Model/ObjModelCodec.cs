@@ -8,17 +8,18 @@ using System.Text;
 namespace AssetRepairTool.Model
 {
     /// <summary>
-    /// OBJ 只读解析原型（S2 第一步）。仅实现 Read / Inspect，不实现写入与修复：
-    /// - 支持 v / vt / vn / f / o / g / mtllib / usemtl；
-    /// - 支持正索引、负索引与 v、v/vt、v//vn、v/vt/vn 四种面角点形式；
-    /// - 多边形面保留原始顶点数量与顺序，不做三角化；
-    /// - 未知指令忽略但按指令聚合记录警告，不静默丢弃；
-    /// - 对越界索引、NaN/Infinity、格式错误、超长行、超大文件与资源上限返回明确错误，不崩溃。
+    /// OBJ 编解码器（S2）。当前实现只读解析与另存导出，不实现自动修复或 UI 接入：
+    /// - Read / Inspect：解析 v / vt / vn / f / o / g / mtllib / usemtl，支持正负索引与
+    ///   v、v/vt、v//vn、v/vt/vn 四种面角点形式；多边形保留原始顶点数量与顺序，不三角化；
+    /// - Write：另存为新文件（禁止覆盖源文件/写入源目录），输出 OBJ 与配套最简 MTL（仅 newmtl/Kd）；
+    ///   正负索引在读取阶段已解析为 0 基下标，写出时统一输出正索引，不会产生索引错乱；
+    /// - 未知指令忽略但按指令聚合记录警告，不静默丢弃；额外分量当前数据模型不保存时记录警告；
+    /// - 资源上限（文件大小、行长度、顶点/面/节点/材质数量）超限时明确失败，不崩溃。
     /// 映射说明：所有 v/vt/vn 按源文件顺序保存在单个 ModelMesh 中（保持原始索引），
     /// o/g 映射为 ModelDocument.Hierarchy 节点，面通过 ModelFace.NodeIndex 归属当前节点；
-    /// mtllib 映射为 ModelDocument.MaterialLibraryReferences（不解析 MTL 内容）；
+    /// mtllib 映射为 ModelDocument.MaterialLibraryReferences（读取不解析 MTL 内容）；
     /// usemtl 映射为 ModelDocument.Materials 并以 ModelFace.MaterialIndex 引用。
-    /// 当前原型不声明 Write / Textures / Skins / Animations 能力。
+    /// 导出时原 mtllib 引用不原样复制，统一由本次生成的配套 MTL 提供；纹理不解析、不复制（不声明 Textures 能力）。
     /// </summary>
     public sealed class ObjModelCodec : IModelCodec
     {
@@ -46,6 +47,7 @@ namespace AssetRepairTool.Model
             ModelCapabilities.Recognize |
             ModelCapabilities.Read |
             ModelCapabilities.Inspect |
+            ModelCapabilities.Write |
             ModelCapabilities.Mesh |
             ModelCapabilities.Normals |
             ModelCapabilities.TexCoords |
@@ -63,10 +65,10 @@ namespace AssetRepairTool.Model
             return ObjCapabilities.Has(ModelCapabilities.Read) && IsObjExtension(extension);
         }
 
-        /// <summary>本原型不实现写入，始终返回 false。</summary>
+        /// <summary>支持将 .obj 文档另存为新文件（不覆盖源文件、不写入源目录）。</summary>
         public bool CanWrite(string extension)
         {
-            return false;
+            return ObjCapabilities.Has(ModelCapabilities.Write) && IsObjExtension(extension);
         }
 
         public ModelReadResult Read(string fullPath)
@@ -79,12 +81,13 @@ namespace AssetRepairTool.Model
             return Parse(fullPath).Report;
         }
 
-        /// <summary>本原型不实现 OBJ 写入与修复，统一返回 UnsupportedCapability。</summary>
+        /// <summary>
+        /// 将统一文档另存为 OBJ（文档含材质时同时生成配套 .mtl）。
+        /// 不实现自动修复；不覆盖源文件/不写入源目录；默认不覆盖已存在的输出文件。
+        /// </summary>
         public ModelWriteResult Write(ModelDocument document, string outputPath, ModelWriteOptions options)
         {
-            return ModelWriteResult.Failed(
-                ModelErrorCode.UnsupportedCapability,
-                "OBJ 写入与修复尚未实现：当前版本仅提供只读解析原型。");
+            return ObjWriter.Export(document, outputPath, options);
         }
 
         // ------------------------------------------------------------------ 解析入口与文件级检查
@@ -884,6 +887,869 @@ namespace AssetRepairTool.Model
             private static LineError Limit(long lineNumber, string detail)
             {
                 return new LineError(ModelErrorCode.LimitExceeded, $"第 {lineNumber} 行：{detail}");
+            }
+        }
+
+        // ------------------------------------------------------------------ OBJ 导出（另存新文件 + 配套 MTL）
+
+        private static class ObjWriter
+        {
+            private sealed class CommitTarget
+            {
+                public string TempPath;
+                public string FinalPath;
+            }
+
+            public static ModelWriteResult Export(ModelDocument document, string outputPath, ModelWriteOptions options)
+            {
+                if (document == null)
+                {
+                    return ModelWriteResult.Failed(ModelErrorCode.InvalidData, "待导出的模型文档为空。");
+                }
+
+                ModelWriteOptions effectiveOptions = options ?? ModelWriteOptions.Default;
+
+                if (string.IsNullOrWhiteSpace(outputPath))
+                {
+                    return ModelWriteResult.Failed(ModelErrorCode.InvalidOutputPath, "OBJ 输出路径为空。");
+                }
+
+                string fullOutputPath;
+                try
+                {
+                    fullOutputPath = Path.GetFullPath(outputPath);
+                }
+                catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException || ex is SecurityException)
+                {
+                    return ModelWriteResult.Failed(ModelErrorCode.InvalidOutputPath, $"OBJ 输出路径非法：{outputPath}（{ex.Message}）");
+                }
+
+                if (Directory.Exists(fullOutputPath))
+                {
+                    return ModelWriteResult.Failed(ModelErrorCode.InvalidOutputPath, $"OBJ 输出路径是目录：{fullOutputPath}");
+                }
+
+                if (!string.Equals(Path.GetExtension(fullOutputPath), ".obj", StringComparison.OrdinalIgnoreCase))
+                {
+                    return ModelWriteResult.Failed(ModelErrorCode.UnsupportedFormat, $"OBJ 导出路径必须以 .obj 结尾：{outputPath}");
+                }
+
+                string outputDir = Path.GetDirectoryName(fullOutputPath);
+                if (string.IsNullOrEmpty(outputDir) || !Directory.Exists(outputDir))
+                {
+                    return ModelWriteResult.Failed(ModelErrorCode.InvalidOutputPath, $"OBJ 输出目录不存在：{outputDir}");
+                }
+
+                string sourceGuardError = CheckSourceProtection(document, fullOutputPath, outputDir);
+                if (sourceGuardError != null)
+                {
+                    return ModelWriteResult.Failed(ModelErrorCode.InvalidOutputPath, sourceGuardError);
+                }
+
+                string validationError = ValidateDocument(document);
+                if (validationError != null)
+                {
+                    return ModelWriteResult.Failed(ModelErrorCode.InvalidData, validationError);
+                }
+
+                bool needMtl = document.Materials.Count > 0;
+                string mtlFileName = Path.GetFileNameWithoutExtension(fullOutputPath) + ".mtl";
+                string mtlFullPath = Path.Combine(outputDir, mtlFileName);
+
+                // mtllib 以空白分隔、'#' 起始注释；输出文件名含这些字符时生成的 mtllib 引用无法被可靠重新解析。
+                if (needMtl && ContainsUnsafeMtlNameChar(mtlFileName))
+                {
+                    return ModelWriteResult.Failed(
+                        ModelErrorCode.InvalidOutputPath,
+                        $"输出文件名包含空白字符或 '#'，无法安全生成可重新解析的 mtllib 引用：{mtlFileName}，请修改输出文件名。");
+                }
+
+                if (needMtl && Directory.Exists(mtlFullPath))
+                {
+                    return ModelWriteResult.Failed(ModelErrorCode.InvalidOutputPath, $"配套材质库路径是目录：{mtlFullPath}");
+                }
+
+                if (File.Exists(fullOutputPath) && !effectiveOptions.AllowOverwrite)
+                {
+                    return ModelWriteResult.Failed(ModelErrorCode.OutputFileExists, $"输出文件已存在且未允许覆盖：{fullOutputPath}");
+                }
+
+                if (needMtl && File.Exists(mtlFullPath) && !effectiveOptions.AllowOverwrite)
+                {
+                    return ModelWriteResult.Failed(ModelErrorCode.OutputFileExists, $"配套材质库文件已存在且未允许覆盖：{mtlFullPath}");
+                }
+
+                string token = Guid.NewGuid().ToString("N");
+                string tempObj = Path.Combine(outputDir, "." + Path.GetFileName(fullOutputPath) + "." + token + ".tmpobj");
+                string tempMtl = needMtl ? Path.Combine(outputDir, "." + mtlFileName + "." + token + ".tmpmtl") : null;
+
+                try
+                {
+                    string writeError;
+                    if (!WriteObjTextFile(tempObj, document, needMtl, mtlFileName, out writeError))
+                    {
+                        return ModelWriteResult.Failed(ModelErrorCode.IoError, writeError);
+                    }
+
+                    if (needMtl && !WriteMtlTextFile(tempMtl, document, out writeError))
+                    {
+                        return ModelWriteResult.Failed(ModelErrorCode.IoError, writeError);
+                    }
+
+                    var targets = new List<CommitTarget>();
+                    if (needMtl)
+                    {
+                        targets.Add(new CommitTarget { TempPath = tempMtl, FinalPath = mtlFullPath });
+                    }
+
+                    targets.Add(new CommitTarget { TempPath = tempObj, FinalPath = fullOutputPath });
+
+                    if (!TryCommit(targets, effectiveOptions.AllowOverwrite, out ModelErrorCode commitCode, out string commitError))
+                    {
+                        return ModelWriteResult.Failed(commitCode, commitError);
+                    }
+
+                    string message = BuildSuccessMessage(document, fullOutputPath, needMtl, mtlFileName);
+                    return ModelWriteResult.Succeeded(fullOutputPath, message);
+                }
+                finally
+                {
+                    TryDelete(tempObj);
+                    if (tempMtl != null)
+                    {
+                        TryDelete(tempMtl);
+                    }
+                }
+            }
+
+            // -------------------------- 路径与文档校验
+
+            private static string CheckSourceProtection(ModelDocument document, string fullOutputPath, string outputDir)
+            {
+                if (string.IsNullOrWhiteSpace(document.SourcePath))
+                {
+                    return null;
+                }
+
+                string fullSource;
+                try
+                {
+                    fullSource = Path.GetFullPath(document.SourcePath);
+                }
+                catch (Exception)
+                {
+                    return null;
+                }
+
+                if (string.Equals(fullOutputPath, fullSource, StringComparison.OrdinalIgnoreCase))
+                {
+                    return $"输出路径不能与源素材文件相同（禁止覆盖原始素材）：{fullOutputPath}";
+                }
+
+                string sourceDir;
+                try
+                {
+                    sourceDir = Path.GetDirectoryName(fullSource);
+                }
+                catch (Exception)
+                {
+                    sourceDir = null;
+                }
+
+                if (!string.IsNullOrEmpty(sourceDir))
+                {
+                    string normalizedOutputDir = NormalizeDirectory(outputDir);
+                    string normalizedSourceDir = NormalizeDirectory(sourceDir);
+                    if (string.Equals(normalizedOutputDir, normalizedSourceDir, StringComparison.OrdinalIgnoreCase) ||
+                        normalizedOutputDir.StartsWith(normalizedSourceDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return $"输出目录不能与源素材所在目录相同或位于其子目录中：{outputDir}（源目录：{sourceDir}），请另选独立输出目录。";
+                    }
+                }
+
+                return null;
+            }
+
+            private static bool ContainsUnsafeMtlNameChar(string fileName)
+            {
+                for (int i = 0; i < fileName.Length; i++)
+                {
+                    char c = fileName[i];
+                    if (c == '#' || char.IsWhiteSpace(c))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
+            private static string NormalizeDirectory(string dir)
+            {
+                string full = Path.GetFullPath(dir);
+                return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            }
+
+            private static string ValidateDocument(ModelDocument document)
+            {
+                if (document.Meshes.Count == 0)
+                {
+                    return "模型文档为空：没有网格数据，拒绝导出空 OBJ。";
+                }
+
+                if (document.Meshes.Count > 1)
+                {
+                    return $"当前 OBJ 导出仅支持单网格文档（实际有 {document.Meshes.Count} 个网格），无法在不丢失信息的情况下写出。";
+                }
+
+                ModelMesh mesh = document.Meshes[0];
+                if (mesh == null)
+                {
+                    return "模型文档的网格为 null。";
+                }
+
+                if (mesh.Positions.Count == 0 && mesh.Faces.Count == 0)
+                {
+                    return "模型文档为空：网格中没有顶点或面数据，拒绝导出空 OBJ。";
+                }
+
+                for (int i = 0; i < mesh.Positions.Count; i++)
+                {
+                    if (!IsFinite(mesh.Positions[i]))
+                    {
+                        return $"网格顶点 #{i} 包含 NaN 或 Infinity，无法写出有效 OBJ。";
+                    }
+                }
+
+                for (int i = 0; i < mesh.TexCoords.Count; i++)
+                {
+                    ModelVector2 value = mesh.TexCoords[i];
+                    if (float.IsNaN(value.X) || float.IsInfinity(value.X) || float.IsNaN(value.Y) || float.IsInfinity(value.Y))
+                    {
+                        return $"网格纹理坐标 #{i} 包含 NaN 或 Infinity，无法写出有效 OBJ。";
+                    }
+                }
+
+                for (int i = 0; i < mesh.Normals.Count; i++)
+                {
+                    if (!IsFinite(mesh.Normals[i]))
+                    {
+                        return $"网格法线 #{i} 包含 NaN 或 Infinity，无法写出有效 OBJ。";
+                    }
+                }
+
+                // 层级节点：根节点写 o，子节点（分组）写 g；仅支持对象→分组两层，且节点必须按声明顺序排列。
+                int currentRootIndex = -1;
+                for (int i = 0; i < document.Hierarchy.Count; i++)
+                {
+                    ModelNode node = document.Hierarchy[i];
+                    if (node == null)
+                    {
+                        return $"层级节点 #{i} 为 null。";
+                    }
+
+                    bool isRoot = node.ParentIndex == -1;
+                    string nameError = ValidateNameForLine(node.Name, isRoot ? "对象名称" : "分组名称", isRoot);
+                    if (nameError != null)
+                    {
+                        return $"层级节点 #{i}：{nameError}";
+                    }
+
+                    if (isRoot)
+                    {
+                        currentRootIndex = i;
+                    }
+                    else
+                    {
+                        if (node.ParentIndex < 0 || node.ParentIndex >= i)
+                        {
+                            return $"层级节点 #{i} 的父节点下标 {node.ParentIndex} 非法（必须指向之前声明的对象节点）。";
+                        }
+
+                        ModelNode parent = document.Hierarchy[node.ParentIndex];
+                        if (parent == null)
+                        {
+                            return $"层级节点 #{i} 的父节点为 null。";
+                        }
+
+                        if (parent.ParentIndex != -1)
+                        {
+                            return $"层级节点 #{i} 的父节点不是根对象节点（当前 OBJ 导出不支持嵌套分组）。";
+                        }
+
+                        if (node.ParentIndex != currentRootIndex)
+                        {
+                            return $"层级节点 #{i}（{node.Name}）无法按 OBJ 的 o/g 顺序写出：分组节点必须紧跟在所属对象节点之后。";
+                        }
+                    }
+                }
+
+                // 材质列表：名称唯一且非空；纹理下标必须有效（纹理本身不导出）。
+                var materialNames = new HashSet<string>(StringComparer.Ordinal);
+                for (int i = 0; i < document.Materials.Count; i++)
+                {
+                    ModelMaterial material = document.Materials[i];
+                    if (material == null)
+                    {
+                        return $"材质 #{i} 为 null。";
+                    }
+
+                    string nameError = ValidateNameForLine(material.Name, "材质名称", allowEmpty: false);
+                    if (nameError != null)
+                    {
+                        return $"材质 #{i}：{nameError}";
+                    }
+
+                    if (!materialNames.Add(material.Name))
+                    {
+                        return $"材质名称重复：「{material.Name}」；OBJ 材质按名称引用，无法无损写出重复名称。";
+                    }
+
+                    if (!IsFinite(material.DiffuseColor))
+                    {
+                        return $"材质 #{i}（{material.Name}）的漫反射颜色包含 NaN 或 Infinity。";
+                    }
+
+                    int textureIndex = material.DiffuseTextureIndex;
+                    if (textureIndex < -1 || textureIndex >= document.Textures.Count)
+                    {
+                        return $"材质 #{i}（{material.Name}）的 DiffuseTextureIndex={textureIndex} 超出纹理列表范围（{document.Textures.Count}）。";
+                    }
+
+                    if (textureIndex >= 0 && document.Textures[textureIndex] == null)
+                    {
+                        return $"材质 #{i}（{material.Name}）引用的纹理 #{textureIndex} 为 null。";
+                    }
+                }
+
+                // 面：索引范围、数组长度、节点与材质顺序（必须能按 OBJ 的 o/g/usemtl 顺序无损写出）。
+                int lastNodeIndex = -1;
+                bool hasNodeFace = false;
+                bool hasMaterialFace = false;
+                for (int fi = 0; fi < mesh.Faces.Count; fi++)
+                {
+                    ModelFace face = mesh.Faces[fi];
+                    if (face == null)
+                    {
+                        return $"面 #{fi} 为 null。";
+                    }
+
+                    int[] positions = face.PositionIndices;
+                    if (positions == null || positions.Length < 3)
+                    {
+                        return $"面 #{fi} 顶点数少于 3。";
+                    }
+
+                    for (int j = 0; j < positions.Length; j++)
+                    {
+                        if (positions[j] < 0 || positions[j] >= mesh.Positions.Count)
+                        {
+                            return $"面 #{fi} 的顶点索引 {positions[j]} 超出顶点列表范围（共 {mesh.Positions.Count} 个）。";
+                        }
+                    }
+
+                    int[] texCoords = face.TexCoordIndices;
+                    if (texCoords != null && texCoords.Length != 0)
+                    {
+                        if (texCoords.Length != positions.Length)
+                        {
+                            return $"面 #{fi} 的纹理坐标索引数量（{texCoords.Length}）与顶点数（{positions.Length}）不一致。";
+                        }
+
+                        for (int j = 0; j < texCoords.Length; j++)
+                        {
+                            if (texCoords[j] < -1 || texCoords[j] >= mesh.TexCoords.Count)
+                            {
+                                return $"面 #{fi} 的纹理坐标索引 {texCoords[j]} 超出纹理坐标列表范围（共 {mesh.TexCoords.Count} 个）。";
+                            }
+                        }
+                    }
+
+                    int[] normals = face.NormalIndices;
+                    if (normals != null && normals.Length != 0)
+                    {
+                        if (normals.Length != positions.Length)
+                        {
+                            return $"面 #{fi} 的法线索引数量（{normals.Length}）与顶点数（{positions.Length}）不一致。";
+                        }
+
+                        for (int j = 0; j < normals.Length; j++)
+                        {
+                            if (normals[j] < -1 || normals[j] >= mesh.Normals.Count)
+                            {
+                                return $"面 #{fi} 的法线索引 {normals[j]} 超出法线列表范围（共 {mesh.Normals.Count} 个）。";
+                            }
+                        }
+                    }
+
+                    int materialIndex = face.MaterialIndex;
+                    if (materialIndex < -1 || materialIndex >= document.Materials.Count)
+                    {
+                        return $"面 #{fi} 的材质索引 {materialIndex} 超出材质列表范围（共 {document.Materials.Count} 个）。";
+                    }
+
+                    int nodeIndex = face.NodeIndex;
+                    if (nodeIndex < -1 || nodeIndex >= document.Hierarchy.Count)
+                    {
+                        return $"面 #{fi} 的节点索引 {nodeIndex} 超出层级节点范围（共 {document.Hierarchy.Count} 个）。";
+                    }
+
+                    if (nodeIndex == -1)
+                    {
+                        if (hasNodeFace)
+                        {
+                            return $"面 #{fi} 无法按原顺序写出：未归属节点（NodeIndex=-1）的面出现在节点面之后。";
+                        }
+                    }
+                    else if (hasNodeFace && nodeIndex < lastNodeIndex)
+                    {
+                        return $"面 #{fi} 无法按原顺序写出：节点索引从 {lastNodeIndex} 回退到 {nodeIndex}（OBJ 的 o/g 无法在不新建节点的情况下重入旧节点）。";
+                    }
+                    else if (!hasNodeFace || nodeIndex != lastNodeIndex)
+                    {
+                        hasNodeFace = true;
+                        lastNodeIndex = nodeIndex;
+                    }
+
+                    if (materialIndex == -1)
+                    {
+                        if (hasMaterialFace)
+                        {
+                            return $"面 #{fi} 无法写出：在已使用材质后出现无材质面（OBJ 没有恢复“无材质”状态的标准指令）。";
+                        }
+                    }
+                    else
+                    {
+                        hasMaterialFace = true;
+                    }
+                }
+
+                return null;
+            }
+
+            private static string ValidateNameForLine(string name, string label, bool allowEmpty)
+            {
+                if (name == null)
+                {
+                    return $"{label}不能为 null。";
+                }
+
+                if (name.Length == 0 && !allowEmpty)
+                {
+                    return $"{label}不能为空。";
+                }
+
+                if (name.IndexOf('\n') >= 0 || name.IndexOf('\r') >= 0)
+                {
+                    return $"{label}不能包含换行符。";
+                }
+
+                if (name.IndexOf('#') >= 0)
+                {
+                    return $"{label}不能包含 '#'（会被解析为注释）。";
+                }
+
+                if (name != name.Trim())
+                {
+                    return $"{label}不能包含首尾空白：\"{name}\"。";
+                }
+
+                return null;
+            }
+
+            private static bool IsFinite(ModelVector3 value)
+            {
+                return !float.IsNaN(value.X) && !float.IsInfinity(value.X) &&
+                       !float.IsNaN(value.Y) && !float.IsInfinity(value.Y) &&
+                       !float.IsNaN(value.Z) && !float.IsInfinity(value.Z);
+            }
+
+            // -------------------------- 内容写出
+
+            private static bool WriteObjTextFile(
+                string tempPath,
+                ModelDocument document,
+                bool includeMtl,
+                string mtlFileName,
+                out string error)
+            {
+                error = null;
+                try
+                {
+                    using (var writer = new StreamWriter(tempPath, false, new UTF8Encoding(false), 16384))
+                    {
+                        writer.NewLine = "\n";
+                        writer.WriteLine("# Exported by Asset Repair Tool (OBJ writer)");
+
+                        if (includeMtl)
+                        {
+                            writer.Write("mtllib ");
+                            writer.WriteLine(mtlFileName);
+                        }
+
+                        ModelMesh mesh = document.Meshes[0];
+                        for (int i = 0; i < mesh.Positions.Count; i++)
+                        {
+                            ModelVector3 p = mesh.Positions[i];
+                            writer.Write("v ");
+                            writer.Write(FormatFloat(p.X));
+                            writer.Write(' ');
+                            writer.Write(FormatFloat(p.Y));
+                            writer.Write(' ');
+                            writer.WriteLine(FormatFloat(p.Z));
+                        }
+
+                        for (int i = 0; i < mesh.TexCoords.Count; i++)
+                        {
+                            ModelVector2 t = mesh.TexCoords[i];
+                            writer.Write("vt ");
+                            writer.Write(FormatFloat(t.X));
+                            writer.Write(' ');
+                            writer.WriteLine(FormatFloat(t.Y));
+                        }
+
+                        for (int i = 0; i < mesh.Normals.Count; i++)
+                        {
+                            ModelVector3 n = mesh.Normals[i];
+                            writer.Write("vn ");
+                            writer.Write(FormatFloat(n.X));
+                            writer.Write(' ');
+                            writer.Write(FormatFloat(n.Y));
+                            writer.Write(' ');
+                            writer.WriteLine(FormatFloat(n.Z));
+                        }
+
+                        var declaredMaterials = new bool[document.Materials.Count];
+                        int currentMaterial = -1;
+                        int faceIndex = 0;
+
+                        // 未归属任何 o/g 节点的面必须写在所有节点声明之前（校验阶段已保证此顺序）。
+                        while (faceIndex < mesh.Faces.Count && mesh.Faces[faceIndex].NodeIndex == -1)
+                        {
+                            WriteFace(writer, document, mesh, mesh.Faces[faceIndex], declaredMaterials, ref currentMaterial);
+                            faceIndex++;
+                        }
+
+                        // 节点按层级顺序写出：根节点写 o，分组节点写 g；随后写出归属该节点的面（保持面顺序）。
+                        for (int nodeIndex = 0; nodeIndex < document.Hierarchy.Count; nodeIndex++)
+                        {
+                            WriteNodeDirective(writer, document.Hierarchy[nodeIndex]);
+                            while (faceIndex < mesh.Faces.Count && mesh.Faces[faceIndex].NodeIndex == nodeIndex)
+                            {
+                                WriteFace(writer, document, mesh, mesh.Faces[faceIndex], declaredMaterials, ref currentMaterial);
+                                faceIndex++;
+                            }
+                        }
+
+                        if (faceIndex != mesh.Faces.Count)
+                        {
+                            error = "内部错误：面顺序校验与写出进度不一致，已中止导出。";
+                            return false;
+                        }
+
+                        // 未被任何面引用的材质：在末尾按原列表顺序以 usemtl 保留名称（不产生面），避免静默丢弃。
+                        for (int m = 0; m < document.Materials.Count; m++)
+                        {
+                            if (!declaredMaterials[m])
+                            {
+                                writer.Write("usemtl ");
+                                writer.WriteLine(document.Materials[m].Name);
+                                declaredMaterials[m] = true;
+                            }
+                        }
+                    }
+
+                    return true;
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is SecurityException || ex is NotSupportedException)
+                {
+                    error = $"写入 OBJ 文件失败：{ex.Message}";
+                    return false;
+                }
+                catch (Exception ex)
+                {
+                    error = $"写入 OBJ 文件时发生异常：{ex.GetType().Name}: {ex.Message}";
+                    return false;
+                }
+            }
+
+            private static void WriteNodeDirective(StreamWriter writer, ModelNode node)
+            {
+                writer.Write(node.ParentIndex == -1 ? "o" : "g");
+                if (!string.IsNullOrEmpty(node.Name))
+                {
+                    writer.Write(' ');
+                    writer.Write(node.Name);
+                }
+
+                writer.WriteLine();
+            }
+
+            private static void WriteFace(
+                StreamWriter writer,
+                ModelDocument document,
+                ModelMesh mesh,
+                ModelFace face,
+                bool[] declaredMaterials,
+                ref int currentMaterial)
+            {
+                int materialIndex = face.MaterialIndex;
+                if (materialIndex >= 0)
+                {
+                    // 先按材质原始顺序声明尚未写出的低下标材质（含暂时未被面引用的材质），
+                    // 使重新读取后的材质列表顺序与原文档一致，再声明当前面使用的材质。
+                    for (int m = 0; m < materialIndex; m++)
+                    {
+                        if (!declaredMaterials[m])
+                        {
+                            writer.Write("usemtl ");
+                            writer.WriteLine(document.Materials[m].Name);
+                            declaredMaterials[m] = true;
+                            currentMaterial = m;
+                        }
+                    }
+
+                    if (!declaredMaterials[materialIndex] || currentMaterial != materialIndex)
+                    {
+                        writer.Write("usemtl ");
+                        writer.WriteLine(document.Materials[materialIndex].Name);
+                        declaredMaterials[materialIndex] = true;
+                        currentMaterial = materialIndex;
+                    }
+                }
+
+                int[] texCoords = face.TexCoordIndices;
+                int[] normals = face.NormalIndices;
+                var builder = new StringBuilder();
+                builder.Append('f');
+                for (int j = 0; j < face.PositionIndices.Length; j++)
+                {
+                    int p = face.PositionIndices[j];
+                    int t = texCoords.Length == 0 ? -1 : texCoords[j];
+                    int n = normals.Length == 0 ? -1 : normals[j];
+                    builder.Append(' ');
+                    builder.Append((p + 1).ToString(CultureInfo.InvariantCulture));
+                    if (t >= 0 && n >= 0)
+                    {
+                        builder.Append('/').Append((t + 1).ToString(CultureInfo.InvariantCulture))
+                            .Append('/').Append((n + 1).ToString(CultureInfo.InvariantCulture));
+                    }
+                    else if (t >= 0)
+                    {
+                        builder.Append('/').Append((t + 1).ToString(CultureInfo.InvariantCulture));
+                    }
+                    else if (n >= 0)
+                    {
+                        builder.Append("//").Append((n + 1).ToString(CultureInfo.InvariantCulture));
+                    }
+                }
+
+                writer.WriteLine(builder.ToString());
+            }
+
+            private static bool WriteMtlTextFile(string tempPath, ModelDocument document, out string error)
+            {
+                error = null;
+                try
+                {
+                    using (var writer = new StreamWriter(tempPath, false, new UTF8Encoding(false), 8192))
+                    {
+                        writer.NewLine = "\n";
+                        writer.WriteLine("# Generated by Asset Repair Tool (minimal MTL: newmtl + Kd only; textures are not exported)");
+                        for (int i = 0; i < document.Materials.Count; i++)
+                        {
+                            ModelMaterial material = document.Materials[i];
+                            writer.Write("newmtl ");
+                            writer.WriteLine(material.Name);
+                            writer.Write("Kd ");
+                            writer.Write(FormatFloat(material.DiffuseColor.X));
+                            writer.Write(' ');
+                            writer.Write(FormatFloat(material.DiffuseColor.Y));
+                            writer.Write(' ');
+                            writer.WriteLine(FormatFloat(material.DiffuseColor.Z));
+                        }
+                    }
+
+                    return true;
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is SecurityException || ex is NotSupportedException)
+                {
+                    error = $"写入配套 MTL 文件失败：{ex.Message}";
+                    return false;
+                }
+                catch (Exception ex)
+                {
+                    error = $"写入配套 MTL 文件时发生异常：{ex.GetType().Name}: {ex.Message}";
+                    return false;
+                }
+            }
+
+            private static string FormatFloat(float value)
+            {
+                // G9 对 IEEE 754 单精度可保证往返解析后比特级一致（InvariantCulture 避免区域小数点差异）。
+                return value.ToString("G9", CultureInfo.InvariantCulture);
+            }
+
+            // -------------------------- 临时文件提交（失败回滚，避免半成品）
+
+            private static bool TryCommit(List<CommitTarget> targets, bool allowOverwrite, out ModelErrorCode errorCode, out string error)
+            {
+                errorCode = ModelErrorCode.None;
+                error = null;
+                var backups = new List<CommitTarget>();
+                var committed = new List<string>();
+
+                try
+                {
+                    for (int i = 0; i < targets.Count; i++)
+                    {
+                        string finalPath = targets[i].FinalPath;
+                        if (!File.Exists(finalPath))
+                        {
+                            continue;
+                        }
+
+                        if (!allowOverwrite)
+                        {
+                            errorCode = ModelErrorCode.OutputFileExists;
+                            error = $"输出文件已存在且未允许覆盖：{finalPath}";
+                            Rollback(backups, committed);
+                            return false;
+                        }
+
+                        string backupPath = finalPath + ".bak-" + Guid.NewGuid().ToString("N");
+                        File.Move(finalPath, backupPath);
+                        backups.Add(new CommitTarget { TempPath = backupPath, FinalPath = finalPath });
+                    }
+
+                    for (int i = 0; i < targets.Count; i++)
+                    {
+                        File.Move(targets[i].TempPath, targets[i].FinalPath);
+                        committed.Add(targets[i].FinalPath);
+                    }
+
+                    for (int i = 0; i < backups.Count; i++)
+                    {
+                        TryDelete(backups[i].TempPath);
+                    }
+
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    errorCode = ModelErrorCode.IoError;
+                    error = $"提交输出文件失败：{ex.Message}";
+                    Rollback(backups, committed);
+                    return false;
+                }
+            }
+
+            private static void Rollback(List<CommitTarget> backups, List<string> committed)
+            {
+                for (int i = committed.Count - 1; i >= 0; i--)
+                {
+                    try
+                    {
+                        if (File.Exists(committed[i]))
+                        {
+                            File.Delete(committed[i]);
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        // 回滚尽力而为，不覆盖原始错误信息。
+                    }
+                }
+
+                for (int i = backups.Count - 1; i >= 0; i--)
+                {
+                    try
+                    {
+                        if (File.Exists(backups[i].TempPath))
+                        {
+                            File.Move(backups[i].TempPath, backups[i].FinalPath);
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        // 回滚尽力而为。
+                    }
+                }
+            }
+
+            private static void TryDelete(string path)
+            {
+                if (string.IsNullOrEmpty(path))
+                {
+                    return;
+                }
+
+                try
+                {
+                    if (File.Exists(path))
+                    {
+                        File.Delete(path);
+                    }
+                }
+                catch (Exception)
+                {
+                    // 清理临时文件失败不影响主结果。
+                }
+            }
+
+            private static string BuildSuccessMessage(ModelDocument document, string fullOutputPath, bool needMtl, string mtlFileName)
+            {
+                ModelMesh mesh = document.Meshes[0];
+                var builder = new StringBuilder();
+                builder.Append("已导出 OBJ：").Append(fullOutputPath)
+                    .Append("（顶点 ").Append(mesh.Positions.Count)
+                    .Append("，纹理坐标 ").Append(mesh.TexCoords.Count)
+                    .Append("，法线 ").Append(mesh.Normals.Count)
+                    .Append("，面 ").Append(mesh.Faces.Count)
+                    .Append("，材质 ").Append(document.Materials.Count).Append("）。");
+
+                if (needMtl)
+                {
+                    builder.Append(" 已生成配套材质库 ").Append(mtlFileName)
+                        .Append("（仅 newmtl/Kd，未解析或复制原 MTL 内容）。");
+                }
+                else
+                {
+                    builder.Append(" 文档无材质，未生成 MTL，也未写出 mtllib。");
+                }
+
+                if (document.MaterialLibraryReferences.Count > 0)
+                {
+                    builder.Append(" 原 mtllib 引用（").Append(document.MaterialLibraryReferences.Count).Append(" 个）未原样写回：");
+                    if (needMtl)
+                    {
+                        builder.Append("已由本次生成的配套 MTL 替代，未复制原材质库文件。");
+                    }
+                    else
+                    {
+                        builder.Append("文档无材质，未写出 mtllib，避免引用不存在的材质库文件。");
+                    }
+                }
+
+                bool hasTextureReferences = document.Textures.Count > 0;
+                if (!hasTextureReferences)
+                {
+                    for (int i = 0; i < document.Materials.Count; i++)
+                    {
+                        if (document.Materials[i].DiffuseTextureIndex >= 0)
+                        {
+                            hasTextureReferences = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (hasTextureReferences)
+                {
+                    builder.Append(" 纹理引用/纹理列表未导出（当前不支持 MTL 内容解析与纹理复制）。");
+                }
+
+                return builder.ToString();
             }
         }
 
