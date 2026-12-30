@@ -41,6 +41,12 @@ namespace AssetRepairTool.Model
         public const int MaxMaterialCount = 100_000;
         public const int MaxMaterialLibraryReferences = 10_000;
 
+        /// <summary>解析阶段逐条展示的警告上限；超出后只累计实际计数与截断数，不再创建警告对象。</summary>
+        public const int MaxParseWarnings = 100;
+
+        /// <summary>未知指令按种类聚合的最大跟踪种类；超过后合并为 1 条警告，避免特制文件无限占用内存。</summary>
+        private const int MaxTrackedUnknownDirectiveKinds = 1024;
+
         private static readonly char[] WhitespaceChars = { ' ', '\t' };
         private static readonly string[] ObjExtensions = { ".obj" };
 
@@ -174,6 +180,18 @@ namespace AssetRepairTool.Model
             var parser = new ObjParser(resolvedPath);
             try
             {
+                // 严格 UTF-8 预校验：流式扫描字节以定位首个非法字节的 0 基偏移与行号（1 基，按 '\n' 计数）。
+                // 不加载整个文件到内存；校验通过后再进入正式解析。
+                Utf8ValidationResult validation = ValidateUtf8File(resolvedPath);
+                if (!validation.IsValid)
+                {
+                    return parser.CreateFailure(
+                        ModelErrorCode.InvalidFormat,
+                        $"OBJ 文件包含无效的 UTF-8 字节序列：{validation.Reason}（第 {validation.Line} 行，0 基字节偏移 {validation.InvalidOffset}）。",
+                        "invalid_encoding",
+                        $"line {validation.Line}, byte {validation.InvalidOffset}");
+                }
+
                 using (var stream = new FileStream(resolvedPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 using (var reader = new StreamReader(stream, new UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: false, bufferSize: 8192))
                 {
@@ -182,7 +200,12 @@ namespace AssetRepairTool.Model
             }
             catch (DecoderFallbackException ex)
             {
-                return parser.CreateFailure(ModelErrorCode.InvalidFormat, $"OBJ 文件包含无效的 UTF-8 字节序列：{ex.Message}", "invalid_encoding");
+                // 仅当文件在预校验之后被并发修改等极端情况下才会到达；无法可靠定位行号时明确标记未知，不伪造行号。
+                return parser.CreateFailure(
+                    ModelErrorCode.InvalidFormat,
+                    $"OBJ 文件包含无效的 UTF-8 字节序列（无法可靠定位行号/字节位置，位置未知）：{ex.Message}",
+                    "invalid_encoding",
+                    "unknown");
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is SecurityException)
             {
@@ -355,6 +378,149 @@ namespace AssetRepairTool.Model
 
         // ------------------------------------------------------------------ 解析状态与逐行处理
 
+        private struct Utf8ValidationResult
+        {
+            public bool IsValid;
+            public long InvalidOffset;
+            public long Line;
+            public string Reason;
+        }
+
+        /// <summary>
+        /// 流式严格 UTF-8 校验（不分配整文件缓冲）：拒绝孤立续字节、过长编码、UTF-16 代理区、超出 U+10FFFF、
+        /// 以及文件末尾不完整的多字节序列；行号按 '\n' 计数（1 基），偏移为 0 基字节偏移。
+        /// </summary>
+        private static Utf8ValidationResult ValidateUtf8File(string path)
+        {
+            byte[] buffer = new byte[65536];
+            long offset = 0;
+            long line = 1;
+            int need = 0;
+            int continuationIndex = 0;
+            byte lead = 0;
+            long sequenceOffset = 0;
+            long sequenceLine = 1;
+
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                int read;
+                while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    for (int i = 0; i < read; i++)
+                    {
+                        byte b = buffer[i];
+                        if (need == 0)
+                        {
+                            if (b <= 0x7F)
+                            {
+                                if (b == 0x0A)
+                                {
+                                    line++;
+                                }
+                            }
+                            else if (b >= 0xC2 && b <= 0xDF)
+                            {
+                                need = 1;
+                                continuationIndex = 0;
+                                lead = b;
+                                sequenceOffset = offset;
+                                sequenceLine = line;
+                            }
+                            else if (b == 0xE0 || b == 0xED || (b >= 0xE1 && b <= 0xEC) || (b >= 0xEE && b <= 0xEF))
+                            {
+                                need = 2;
+                                continuationIndex = 0;
+                                lead = b;
+                                sequenceOffset = offset;
+                                sequenceLine = line;
+                            }
+                            else if (b == 0xF0 || b == 0xF4 || (b >= 0xF1 && b <= 0xF3))
+                            {
+                                need = 3;
+                                continuationIndex = 0;
+                                lead = b;
+                                sequenceOffset = offset;
+                                sequenceLine = line;
+                            }
+                            else if (b == 0xC0 || b == 0xC1)
+                            {
+                                return new Utf8ValidationResult
+                                {
+                                    IsValid = false,
+                                    InvalidOffset = offset,
+                                    Line = line,
+                                    Reason = $"字节 0x{b:X2} 是过长编码（overlong）的非法起始字节"
+                                };
+                            }
+                            else
+                            {
+                                return new Utf8ValidationResult
+                                {
+                                    IsValid = false,
+                                    InvalidOffset = offset,
+                                    Line = line,
+                                    Reason = $"字节 0x{b:X2} 不是合法的 UTF-8 字符起始字节"
+                                };
+                            }
+                        }
+                        else
+                        {
+                            int min = 0x80;
+                            int max = 0xBF;
+                            if (continuationIndex == 0)
+                            {
+                                if (lead == 0xE0)
+                                {
+                                    min = 0xA0;
+                                }
+                                else if (lead == 0xED)
+                                {
+                                    max = 0x9F;
+                                }
+                                else if (lead == 0xF0)
+                                {
+                                    min = 0x90;
+                                }
+                                else if (lead == 0xF4)
+                                {
+                                    max = 0x8F;
+                                }
+                            }
+
+                            if (b < min || b > max)
+                            {
+                                return new Utf8ValidationResult
+                                {
+                                    IsValid = false,
+                                    InvalidOffset = sequenceOffset,
+                                    Line = sequenceLine,
+                                    Reason = $"字节序列起始处的后续字节 0x{b:X2} 非法（可能为过长编码、代理区或超范围码点）"
+                                };
+                            }
+
+                            continuationIndex++;
+                            need--;
+                        }
+
+                        offset++;
+                    }
+                }
+            }
+
+            if (need != 0)
+            {
+                return new Utf8ValidationResult
+                {
+                    IsValid = false,
+                    InvalidOffset = sequenceOffset,
+                    Line = sequenceLine,
+                    Reason = "文件末尾存在不完整的 UTF-8 多字节序列"
+                };
+            }
+
+            return new Utf8ValidationResult { IsValid = true, InvalidOffset = -1, Line = 0, Reason = string.Empty };
+        }
+
         private sealed class ObjParser
         {
             private readonly string _resolvedPath;
@@ -369,6 +535,10 @@ namespace AssetRepairTool.Model
             private readonly List<string> _warnings = new List<string>();
             private readonly List<ModelInspectionIssue> _warningIssues = new List<ModelInspectionIssue>();
             private readonly List<ModelInspectionIssue> _infoIssues = new List<ModelInspectionIssue>();
+            private readonly Dictionary<string, int> _actualIssueCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            private int _actualWarningCount;
+            private string _firstOmittedWarningLocation = string.Empty;
+            private int _unknownOverflowLineCount;
             private readonly Dictionary<string, UnknownDirectiveInfo> _unknownByKey =
                 new Dictionary<string, UnknownDirectiveInfo>(StringComparer.OrdinalIgnoreCase);
             private readonly List<UnknownDirectiveInfo> _unknownOrder = new List<UnknownDirectiveInfo>();
@@ -481,8 +651,26 @@ namespace AssetRepairTool.Model
                 document.MaterialLibraryReferences.AddRange(_materialLibraries);
                 document.Warnings.AddRange(_warnings);
 
-                var issues = new List<ModelInspectionIssue>(_warningIssues.Count + _infoIssues.Count + 1);
+                int truncatedWarnings = _actualWarningCount - _warningIssues.Count;
+                if (truncatedWarnings < 0)
+                {
+                    truncatedWarnings = 0;
+                }
+
+                var issues = new List<ModelInspectionIssue>(_warningIssues.Count + _infoIssues.Count + 2);
                 issues.AddRange(_warningIssues);
+                if (truncatedWarnings > 0)
+                {
+                    string omittedLocation = string.IsNullOrEmpty(_firstOmittedWarningLocation)
+                        ? "unknown"
+                        : _firstOmittedWarningLocation;
+                    issues.Add(new ModelInspectionIssue(
+                        ModelIssueSeverity.Warning,
+                        "issue_limit_reached",
+                        $"解析阶段警告共 {_actualWarningCount} 个，报告仅列出前 {_warningIssues.Count} 个，另有 {truncatedWarnings} 个未逐条列出（首个未展示位置：{omittedLocation}）。",
+                        omittedLocation));
+                }
+
                 issues.AddRange(_infoIssues);
                 if (_materialLibraries.Count > 0)
                 {
@@ -490,18 +678,25 @@ namespace AssetRepairTool.Model
                         ModelIssueSeverity.Info,
                         "mtl_not_parsed",
                         $"引用 {_materialLibraries.Count} 个材质库文件（首个：{_materialLibraries[0]}），当前只读原型仅记录引用，未解析 MTL 内容。"));
+                    RecordActualIssue("mtl_not_parsed");
                 }
 
+                string warningSummary = truncatedWarnings > 0
+                    ? $"{_actualWarningCount}（列出 {_warningIssues.Count}，截断 {truncatedWarnings}）"
+                    : _actualWarningCount.ToString(CultureInfo.InvariantCulture);
                 string summary =
                     $"OBJ 只读解析完成：顶点 {_positions.Count}，纹理坐标 {_texCoords.Count}，法线 {_normals.Count}，" +
                     $"面 {_faces.Count}，层级节点 {_hierarchy.Count}，材质 {_materials.Count}，" +
-                    $"材质库引用 {_materialLibraries.Count}，警告 {_warningIssues.Count}。";
-                ModelInspectionReport report = ModelInspectionReport.Create(
+                    $"材质库引用 {_materialLibraries.Count}，警告 {warningSummary}。";
+                var actualCounts = new Dictionary<string, int>(_actualIssueCounts, StringComparer.Ordinal);
+                ModelInspectionReport report = ModelInspectionReport.CreateWithTotals(
                     FormatIdValue,
                     _resolvedPath,
                     ObjCapabilities,
                     issues,
-                    summary);
+                    summary,
+                    actualCounts,
+                    _actualWarningCount);
 
                 return new ParseOutcome
                 {
@@ -788,10 +983,7 @@ namespace AssetRepairTool.Model
                 string name = remainder.Trim();
                 if (name.Length == 0)
                 {
-                    AddWarning(
-                        "empty_directive_argument",
-                        $"第 {lineNumber} 行：o 指令缺少对象名，已创建空名称对象节点。",
-                        $"line {lineNumber}");
+                    RecordEmptyDirectiveWarning(lineNumber, "o 指令缺少对象名，已创建空名称对象节点。");
                 }
 
                 if (_hierarchy.Count >= MaxNodeCount)
@@ -813,10 +1005,7 @@ namespace AssetRepairTool.Model
                 string name = remainder.Trim();
                 if (name.Length == 0)
                 {
-                    AddWarning(
-                        "empty_directive_argument",
-                        $"第 {lineNumber} 行：g 指令缺少组名，后续面归属当前对象节点（或根）。",
-                        $"line {lineNumber}");
+                    RecordEmptyDirectiveWarning(lineNumber, "g 指令缺少组名，后续面归属当前对象节点（或根）。");
                     _currentGroupIndex = -1;
                     _currentNodeIndex = _currentObjectIndex;
                     return null;
@@ -862,10 +1051,7 @@ namespace AssetRepairTool.Model
                 string trimmed = remainder.Trim();
                 if (trimmed.Length == 0)
                 {
-                    AddWarning(
-                        "empty_directive_argument",
-                        $"第 {lineNumber} 行：mtllib 指令缺少材质库文件名，已忽略。",
-                        $"line {lineNumber}");
+                    RecordEmptyDirectiveWarning(lineNumber, "mtllib 指令缺少材质库文件名，已忽略。");
                     return null;
                 }
 
@@ -888,10 +1074,7 @@ namespace AssetRepairTool.Model
                 string name = remainder.Trim();
                 if (name.Length == 0)
                 {
-                    AddWarning(
-                        "empty_directive_argument",
-                        $"第 {lineNumber} 行：usemtl 指令缺少材质名称，后续面不关联材质。",
-                        $"line {lineNumber}");
+                    RecordEmptyDirectiveWarning(lineNumber, "usemtl 指令缺少材质名称，后续面不关联材质。");
                     _currentMaterialIndex = -1;
                     return null;
                 }
@@ -917,24 +1100,84 @@ namespace AssetRepairTool.Model
             private void RecordUnknownDirective(string keyword, long lineNumber)
             {
                 string key = keyword.ToLowerInvariant();
-                if (!_unknownByKey.TryGetValue(key, out UnknownDirectiveInfo info))
+                if (_unknownByKey.TryGetValue(key, out UnknownDirectiveInfo info))
                 {
-                    info = new UnknownDirectiveInfo { Keyword = keyword, Count = 0, FirstLine = lineNumber };
-                    _unknownByKey[key] = info;
-                    _unknownOrder.Add(info);
+                    info.Count++;
+                    return;
                 }
 
-                info.Count++;
+                if (_unknownOrder.Count >= MaxTrackedUnknownDirectiveKinds)
+                {
+                    // 超过跟踪种类上限：不再创建新的分类对象，也不对未跟踪种类做精确去重，
+                    // 统一计入溢出桶（合并为 1 条警告），保证内存有界。
+                    _unknownOverflowLineCount++;
+                    return;
+                }
+
+                info = new UnknownDirectiveInfo { Keyword = keyword, Count = 1, FirstLine = lineNumber };
+                _unknownByKey[key] = info;
+                _unknownOrder.Add(info);
+            }
+
+            private void RecordActualIssue(string code)
+            {
+                _actualIssueCounts.TryGetValue(code, out int current);
+                _actualIssueCounts[code] = current + 1;
             }
 
             private void AddWarning(string code, string message, string location)
             {
+                if (_warningIssues.Count >= MaxParseWarnings)
+                {
+                    RecordOmittedWarning(code, location);
+                    return;
+                }
+
+                RecordActualIssue(code);
+                _actualWarningCount++;
                 _warnings.Add(message);
                 _warningIssues.Add(new ModelInspectionIssue(ModelIssueSeverity.Warning, code, message, location));
             }
 
+            private void AddWarningLazy(string code, string location, Func<string> messageFactory)
+            {
+                if (_warningIssues.Count >= MaxParseWarnings)
+                {
+                    RecordOmittedWarning(code, location);
+                    return;
+                }
+
+                AddWarning(code, messageFactory(), location);
+            }
+
+            private void RecordOmittedWarning(string code, string location)
+            {
+                RecordActualIssue(code);
+                _actualWarningCount++;
+                if (string.IsNullOrEmpty(_firstOmittedWarningLocation) && !string.IsNullOrEmpty(location))
+                {
+                    _firstOmittedWarningLocation = location;
+                }
+            }
+
+            private void RecordEmptyDirectiveWarning(long lineNumber, string detail)
+            {
+                string location = "line " + lineNumber.ToString(CultureInfo.InvariantCulture);
+                if (_warningIssues.Count >= MaxParseWarnings)
+                {
+                    RecordOmittedWarning("empty_directive_argument", location);
+                    return;
+                }
+
+                AddWarning(
+                    "empty_directive_argument",
+                    $"第 {lineNumber} 行：{detail}",
+                    location);
+            }
+
             private void AddInfo(string code, string message, string location)
             {
+                RecordActualIssue(code);
                 _infoIssues.Add(new ModelInspectionIssue(ModelIssueSeverity.Info, code, message, location));
             }
 
@@ -1014,10 +1257,19 @@ namespace AssetRepairTool.Model
                 for (int i = 0; i < _unknownOrder.Count; i++)
                 {
                     UnknownDirectiveInfo info = _unknownOrder[i];
-                    AddWarning(
+                    UnknownDirectiveInfo captured = info;
+                    AddWarningLazy(
                         "unsupported_directive",
-                        $"未识别的 OBJ 指令「{info.Keyword}」已忽略，共 {info.Count} 行（首次出现在第 {info.FirstLine} 行）。",
-                        $"line {info.FirstLine}");
+                        $"line {captured.FirstLine}",
+                        () => $"未识别的 OBJ 指令「{captured.Keyword}」已忽略，共 {captured.Count} 行（首次出现在第 {captured.FirstLine} 行）。");
+                }
+
+                if (_unknownOverflowLineCount > 0)
+                {
+                    AddWarningLazy(
+                        "unsupported_directive",
+                        "unknown",
+                        () => $"其他未识别 OBJ 指令共 {_unknownOverflowLineCount} 行，超过分类跟踪上限 {MaxTrackedUnknownDirectiveKinds} 类，已合并为 1 条警告。");
                 }
 
                 if (_smoothingUnsupportedCount > 0)

@@ -77,7 +77,8 @@ namespace AssetRepairTool.Model
             ModelErrorCode errorCode,
             string summary,
             ModelInspectionIssue[] issues,
-            IReadOnlyDictionary<string, int> actualCodeCounts)
+            IReadOnlyDictionary<string, int> actualCodeCounts,
+            int? actualWarningCount = null)
         {
             FormatId = formatId ?? string.Empty;
             FilePath = filePath ?? string.Empty;
@@ -135,6 +136,32 @@ namespace AssetRepairTool.Model
             WarningCount = warnings;
             InfoCount = infos;
 
+            int displayedWarnings = 0;
+            for (int i = 0; i < _issues.Length; i++)
+            {
+                if (_issues[i].Severity == ModelIssueSeverity.Warning &&
+                    !string.Equals(_issues[i].Code, IssueLimitMarkerCode, StringComparison.Ordinal))
+                {
+                    displayedWarnings++;
+                }
+            }
+
+            if (actualWarningCount.HasValue && actualWarningCount.Value < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(actualWarningCount), "实际警告数量不能为负数。");
+            }
+
+            if (actualWarningCount.HasValue && actualWarningCount.Value < displayedWarnings)
+            {
+                throw new ArgumentException(
+                    $"实际警告数量（{actualWarningCount.Value}）不能小于已展示警告数量（{displayedWarnings}）。",
+                    nameof(actualWarningCount));
+            }
+
+            DisplayedWarningCount = displayedWarnings;
+            ActualWarningCount = actualWarningCount ?? displayedWarnings;
+            TruncatedWarningCount = ActualWarningCount - displayedWarnings;
+
             int total = 0;
             foreach (KeyValuePair<string, int> pair in _actualCodeCounts)
             {
@@ -176,8 +203,20 @@ namespace AssetRepairTool.Model
         public IReadOnlyList<ModelInspectionIssue> Issues => _issues;
 
         public int ErrorCount { get; }
+
+        /// <summary>报告中列出的 Warning 级问题条数（含 issue_limit_reached 截断提示条目）。</summary>
         public int WarningCount { get; }
+
         public int InfoCount { get; }
+
+        /// <summary>实际警告总数（含因解析警告上限未逐条列出的条目，不含截断提示条目）。</summary>
+        public int ActualWarningCount { get; }
+
+        /// <summary>报告中逐条展示的实际警告条目数（不含 issue_limit_reached 截断提示）。</summary>
+        public int DisplayedWarningCount { get; }
+
+        /// <summary>因展示上限被截断、未逐条列出的警告条目数（ActualWarningCount - DisplayedWarningCount）。</summary>
+        public int TruncatedWarningCount { get; }
 
         /// <summary>实际检出问题总数（按真实计数，不受展示截断影响）。</summary>
         public int TotalIssueCount { get; }
@@ -246,7 +285,8 @@ namespace AssetRepairTool.Model
             ModelCapabilities capabilities,
             IEnumerable<ModelInspectionIssue> issues,
             string summary,
-            IReadOnlyDictionary<string, int> actualCodeCounts)
+            IReadOnlyDictionary<string, int> actualCodeCounts,
+            int? actualWarningCount = null)
         {
             if (string.IsNullOrWhiteSpace(formatId))
             {
@@ -301,7 +341,8 @@ namespace AssetRepairTool.Model
                 errorCode: ModelErrorCode.None,
                 resolvedSummary,
                 list,
-                actualCodeCounts);
+                actualCodeCounts,
+                actualWarningCount);
         }
 
         /// <summary>
@@ -355,7 +396,8 @@ namespace AssetRepairTool.Model
                 ErrorCode,
                 Summary,
                 _issues,
-                _actualCodeCounts);
+                _actualCodeCounts,
+                ActualWarningCount);
         }
 
         private static ModelInspectionIssue[] MaterializeIssues(IEnumerable<ModelInspectionIssue> issues)

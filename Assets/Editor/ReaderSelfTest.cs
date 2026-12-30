@@ -114,6 +114,8 @@ namespace AssetRepairTool.EditorTools
                 TestS3Batch2ReportTotalsAndWhitelist();
                 TestS3Batch3RepeatedSelection();
                 TestS3Batch3RepeatedSelectionController();
+                TestS3Batch4ParserDiagnostics();
+                TestS3Batch4GeometryIndexDefense();
 
                 Check(changedModules.Contains(ModuleType.Model3D), "Model3D 列表变更事件应被触发");
                 Check(changedModules.Contains(ModuleType.Audio), "Audio 列表变更事件应被触发");
@@ -7392,6 +7394,460 @@ namespace AssetRepairTool.EditorTools
                     }
                 }
             }
+        }
+
+        // ------------------------------------------------------------------ 第四阶段 S3 整改第四批：解析诊断与几何索引防御
+
+        private static string WriteBatch4Text(string dir, string name, string content)
+        {
+            string path = Path.Combine(dir, name);
+            File.WriteAllText(path, content, new UTF8Encoding(false));
+            return path;
+        }
+
+        private static string WriteBatch4Bytes(string dir, string name, byte[] content)
+        {
+            string path = Path.Combine(dir, name);
+            File.WriteAllBytes(path, content);
+            return path;
+        }
+
+        private static byte[] ConcatBatch4Bytes(params byte[][] parts)
+        {
+            int total = 0;
+            for (int i = 0; i < parts.Length; i++)
+            {
+                total += parts[i].Length;
+            }
+
+            byte[] result = new byte[total];
+            int offset = 0;
+            for (int i = 0; i < parts.Length; i++)
+            {
+                Buffer.BlockCopy(parts[i], 0, result, offset, parts[i].Length);
+                offset += parts[i].Length;
+            }
+
+            return result;
+        }
+
+        private static string BuildBatch4EmptyGroupObj(int warningCount, string suffix = null)
+        {
+            var builder = new StringBuilder();
+            builder.Append("v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nvn 0 0 1\nf 1/1/1 2/2/1 3/3/1\n");
+            for (int i = 0; i < warningCount; i++)
+            {
+                builder.Append("g\n");
+            }
+
+            if (suffix != null)
+            {
+                builder.Append(suffix);
+            }
+
+            return builder.ToString();
+        }
+
+        private static void TestS3Batch4ParserDiagnostics()
+        {
+            var codec = new ObjModelCodec();
+            string tempDir = Path.Combine(Path.GetTempPath(), "asset-repair-batch4-diag-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                // ---------- 无警告（归档夹具） ----------
+                ModelReadResult normal = codec.Read(ObjFixture("obj_polygon.obj"));
+                Check(normal.Success && normal.Report != null && normal.Report.WarningCount == 0 &&
+                      normal.Report.ActualWarningCount == 0 && normal.Report.DisplayedWarningCount == 0 &&
+                      normal.Report.TruncatedWarningCount == 0 && normal.Report.TruncatedIssueCount == 0 &&
+                      normal.Document.Warnings.Count == 0,
+                    "S3-B4-DIAG: 正常 OBJ 应无警告，实际/展示/截断警告计数均为 0");
+
+                // ---------- 少量警告 ----------
+                string smallPath = WriteBatch4Text(tempDir, "small_warnings.obj", BuildBatch4EmptyGroupObj(2));
+                ModelReadResult small = codec.Read(smallPath);
+                Check(small.Success && small.Report != null && small.Report.WarningCount == 2 &&
+                      small.Report.ActualWarningCount == 2 && small.Report.DisplayedWarningCount == 2 &&
+                      small.Report.TruncatedWarningCount == 0 && small.Report.TruncatedIssueCount == 0 &&
+                      small.Report.GetTotalIssueCount("empty_directive_argument") == 2 &&
+                      CountIssuesWithCode(small.Report, "issue_limit_reached") == 0 &&
+                      small.Document.Warnings.Count == 2,
+                    "S3-B4-DIAG: 少量解析警告应全部展示且实际/展示计数一致、无截断标记");
+
+                // ---------- 刚好达到上限 ----------
+                string limitPath = WriteBatch4Text(tempDir, "at_limit.obj", BuildBatch4EmptyGroupObj(ObjModelCodec.MaxParseWarnings));
+                ModelReadResult atLimit = codec.Read(limitPath);
+                Check(atLimit.Success && atLimit.Report != null &&
+                      atLimit.Report.WarningCount == ObjModelCodec.MaxParseWarnings &&
+                      atLimit.Report.ActualWarningCount == ObjModelCodec.MaxParseWarnings &&
+                      atLimit.Report.DisplayedWarningCount == ObjModelCodec.MaxParseWarnings &&
+                      atLimit.Report.TruncatedWarningCount == 0 && atLimit.Report.TruncatedIssueCount == 0 &&
+                      atLimit.Report.ListedIssueCount == ObjModelCodec.MaxParseWarnings &&
+                      atLimit.Report.TotalIssueCount == ObjModelCodec.MaxParseWarnings &&
+                      CountIssuesWithCode(atLimit.Report, "issue_limit_reached") == 0 &&
+                      atLimit.Document.Warnings.Count == ObjModelCodec.MaxParseWarnings,
+                    "S3-B4-DIAG: 警告数刚好达到上限时应全部展示且不产生截断提示");
+
+                // ---------- 超过上限：实际 150、展示 100、截断 50 ----------
+                string overPath = WriteBatch4Text(tempDir, "over_limit.obj", BuildBatch4EmptyGroupObj(ObjModelCodec.MaxParseWarnings + 50));
+                ModelReadResult over = codec.Read(overPath);
+                Check(over.Success && over.Report != null &&
+                      over.Report.WarningCount == ObjModelCodec.MaxParseWarnings + 1 &&
+                      over.Report.ActualWarningCount == 150 && over.Report.DisplayedWarningCount == 100 &&
+                      over.Report.TruncatedWarningCount == 50 && over.Report.TruncatedIssueCount == 50 &&
+                      over.Report.ListedIssueCount == 101 && over.Report.TotalIssueCount == 150 &&
+                      over.Report.GetTotalIssueCount("empty_directive_argument") == 150 &&
+                      CountIssuesWithCode(over.Report, "issue_limit_reached") == 1 &&
+                      HasIssue(over.Report, "issue_limit_reached", ModelIssueSeverity.Warning, "line 109") &&
+                      IssueMessageContains(over.Report, "issue_limit_reached", "共 150 个") &&
+                      IssueMessageContains(over.Report, "issue_limit_reached", "另有 50 个") &&
+                      over.Report.Summary.Contains("150（列出 100，截断 50）") &&
+                      over.Document.Warnings.Count == ObjModelCodec.MaxParseWarnings &&
+                      ContainsIssueCode(over.Report, "empty_directive_argument"),
+                    "S3-B4-DIAG: 超过上限时应区分实际 150/展示 100/截断 50，列出截断提示并限制文档警告列表长度");
+
+                ModelInspectionReport overInspect = codec.Inspect(overPath);
+                Check(overInspect != null && overInspect.InspectionSupported && overInspect.ErrorCount == 0 &&
+                      overInspect.WarningCount == ObjModelCodec.MaxParseWarnings + 1 &&
+                      overInspect.ActualWarningCount == 150 && overInspect.DisplayedWarningCount == 100 &&
+                      overInspect.TruncatedWarningCount == 50 && overInspect.TotalIssueCount == 150 &&
+                      overInspect.TruncatedIssueCount == 50 &&
+                      CountIssuesWithCode(overInspect, "issue_limit_reached") == 1 &&
+                      overInspect.GetTotalIssueCount("empty_directive_argument") == 150,
+                    "S3-B4-DIAG: Inspect 合并解析阶段警告后仍须保留实际 150/展示 100/截断 50 与截断提示");
+
+                // ---------- 101 条（刚超上限 1 条）定位首个未展示位置 ----------
+                string justOverPath = WriteBatch4Text(tempDir, "just_over.obj", BuildBatch4EmptyGroupObj(ObjModelCodec.MaxParseWarnings + 1));
+                ModelReadResult justOver = codec.Read(justOverPath);
+                Check(justOver.Success && justOver.Report != null &&
+                      justOver.Report.ActualWarningCount == 101 && justOver.Report.DisplayedWarningCount == 100 &&
+                      justOver.Report.TruncatedWarningCount == 1 && justOver.Report.TruncatedIssueCount == 1 &&
+                      HasIssue(justOver.Report, "issue_limit_reached", ModelIssueSeverity.Warning, "line 109") &&
+                      IssueMessageContains(justOver.Report, "issue_limit_reached", "另有 1 个"),
+                    "S3-B4-DIAG: 刚超过上限 1 条时截断数为 1 并指向首个未展示警告位置");
+
+                // ---------- 大量重复警告：内存/时间有界 ----------
+                int manyWarnings = 50000;
+                string manyPath = WriteBatch4Text(tempDir, "many_warnings.obj", BuildBatch4EmptyGroupObj(manyWarnings));
+                DateTime manyStart = DateTime.UtcNow;
+                ModelReadResult many = codec.Read(manyPath);
+                double manyMs = (DateTime.UtcNow - manyStart).TotalMilliseconds;
+                Check(many.Success && many.Report != null &&
+                      many.Report.ActualWarningCount == manyWarnings &&
+                      many.Report.DisplayedWarningCount == ObjModelCodec.MaxParseWarnings &&
+                      many.Report.TruncatedWarningCount == manyWarnings - ObjModelCodec.MaxParseWarnings &&
+                      many.Document.Warnings.Count == ObjModelCodec.MaxParseWarnings &&
+                      many.Report.ListedIssueCount == ObjModelCodec.MaxParseWarnings + 1 &&
+                      manyMs < 10000d,
+                    $"S3-B4-DIAG: 大量重复警告应仅保留上限内警告对象，实际/截断计数准确且耗时可控（{manyMs:F0} ms）");
+
+                // ---------- 大量重复未知指令：按指令聚合仍为 1 条警告 ----------
+                var repeated = new StringBuilder();
+                repeated.Append("v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nvn 0 0 1\nf 1/1/1 2/2/1 3/3/1\n");
+                for (int i = 0; i < 5000; i++)
+                {
+                    repeated.Append("same_unknown 1\n");
+                }
+
+                string repeatedPath = WriteBatch4Text(tempDir, "repeated_unknown.obj", repeated.ToString());
+                ModelReadResult repeatedRead = codec.Read(repeatedPath);
+                Check(repeatedRead.Success && repeatedRead.Report != null &&
+                      repeatedRead.Report.ActualWarningCount == 1 && repeatedRead.Report.DisplayedWarningCount == 1 &&
+                      repeatedRead.Report.TruncatedWarningCount == 0 &&
+                      HasIssue(repeatedRead.Report, "unsupported_directive", ModelIssueSeverity.Warning, "line 9") &&
+                      IssueMessageContains(repeatedRead.Report, "unsupported_directive", "共 5000 行"),
+                    "S3-B4-DIAG: 大量重复未知指令按指令聚合为 1 条警告并保留出现次数与首次行号");
+
+                // ---------- 警告上限不掩盖真正的解析失败 ----------
+                var masked = new StringBuilder();
+                for (int i = 0; i < 150; i++)
+                {
+                    masked.Append("g\n");
+                }
+
+                masked.Append("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 99\n");
+                string maskedPath = WriteBatch4Text(tempDir, "warnings_then_invalid_index.obj", masked.ToString());
+                ModelReadResult maskedRead = codec.Read(maskedPath);
+                Check(!maskedRead.Success && maskedRead.ErrorCode == ModelErrorCode.InvalidFormat &&
+                      maskedRead.Report != null && maskedRead.Report.InspectionSupported == false &&
+                      maskedRead.Report.Issues.Count == 1 &&
+                      maskedRead.Report.Issues[0].Code == "invalid_index" &&
+                      maskedRead.Report.Issues[0].Location == "line 154",
+                    "S3-B4-DIAG: 超过警告上限后遇到非法索引仍必须返回明确解析失败（invalid_index 与行号）");
+
+                // ---------- UTF-8 非法字节：文件中间，带行号与字节偏移 ----------
+                string midPrefix = "v 0 0 0\nv 1 0 0\n";
+                int midOffset = Encoding.UTF8.GetByteCount(midPrefix);
+                string midPath = WriteBatch4Bytes(
+                    tempDir,
+                    "invalid_utf8_mid.obj",
+                    ConcatBatch4Bytes(
+                        Encoding.UTF8.GetBytes(midPrefix),
+                        new byte[] { 0xFF },
+                        Encoding.UTF8.GetBytes("\nv 0 1 0\nf 1 2 3\n")));
+                ModelReadResult midRead = codec.Read(midPath);
+                Check(!midRead.Success && midRead.ErrorCode == ModelErrorCode.InvalidFormat &&
+                      midRead.Report != null && midRead.Report.ErrorCode == ModelErrorCode.InvalidFormat &&
+                      midRead.Report.Issues.Count == 1 &&
+                      midRead.Report.Issues[0].Severity == ModelIssueSeverity.Error &&
+                      midRead.Report.Issues[0].Code == "invalid_encoding" &&
+                      midRead.Report.Issues[0].Location == $"line 3, byte {midOffset}" &&
+                      midRead.Message.Contains("第 3 行") && midRead.Message.Contains("0 基字节偏移 " + midOffset),
+                    $"S3-B4-DIAG: 文件中间非法 UTF-8 应报告准确行号与 0 基字节偏移（line 3, byte {midOffset}）");
+
+                // ---------- 文件末尾非法字节：行号与偏移 ----------
+                string eofPrefix = "v 0 0 0\nv 1 0 0\nv 0 1 0";
+                int eofOffset = Encoding.UTF8.GetByteCount(eofPrefix);
+                string eofPath = WriteBatch4Bytes(
+                    tempDir,
+                    "invalid_utf8_eof.obj",
+                    ConcatBatch4Bytes(Encoding.UTF8.GetBytes(eofPrefix), new byte[] { 0x80 }));
+                ModelReadResult eofRead = codec.Read(eofPath);
+                Check(!eofRead.Success && eofRead.ErrorCode == ModelErrorCode.InvalidFormat &&
+                      eofRead.Report != null && eofRead.Report.Issues.Count == 1 &&
+                      eofRead.Report.Issues[0].Code == "invalid_encoding" &&
+                      eofRead.Report.Issues[0].Location == $"line 3, byte {eofOffset}" &&
+                      eofRead.Message.Contains("第 3 行") && eofRead.Message.Contains("0 基字节偏移 " + eofOffset),
+                    $"S3-B4-DIAG: 文件末尾孤立续字节应报告准确行号与字节偏移（line 3, byte {eofOffset}）");
+
+                // ---------- 文件末尾不完整多字节序列 ----------
+                string truncPrefix = "v 0 0 0\nv 1 0 0\nv 0 1 0\n";
+                int truncOffset = Encoding.UTF8.GetByteCount(truncPrefix);
+                string truncPath = WriteBatch4Bytes(
+                    tempDir,
+                    "invalid_utf8_truncated.obj",
+                    ConcatBatch4Bytes(Encoding.UTF8.GetBytes(truncPrefix), new byte[] { 0xE4, 0xB8 }));
+                ModelReadResult truncRead = codec.Read(truncPath);
+                Check(!truncRead.Success && truncRead.ErrorCode == ModelErrorCode.InvalidFormat &&
+                      truncRead.Report != null && truncRead.Report.Issues[0].Code == "invalid_encoding" &&
+                      truncRead.Report.Issues[0].Location == $"line 4, byte {truncOffset}" &&
+                      truncRead.Message.Contains("不完整"),
+                    $"S3-B4-DIAG: 文件末尾不完整 UTF-8 多字节序列应报告不完整及起始行号/偏移（line 4, byte {truncOffset}）");
+
+                // ---------- 过长编码（overlong）与 UTF-16 BOM 非法 ----------
+                string overlongPrefix = "v 0 0 0\n";
+                int overlongOffset = Encoding.UTF8.GetByteCount(overlongPrefix);
+                string overlongPath = WriteBatch4Bytes(
+                    tempDir,
+                    "invalid_utf8_overlong.obj",
+                    ConcatBatch4Bytes(Encoding.UTF8.GetBytes(overlongPrefix), new byte[] { 0xC0, 0xAF }));
+                ModelReadResult overlongRead = codec.Read(overlongPath);
+                Check(!overlongRead.Success && overlongRead.ErrorCode == ModelErrorCode.InvalidFormat &&
+                      overlongRead.Report.Issues[0].Code == "invalid_encoding" &&
+                      overlongRead.Report.Issues[0].Location == $"line 2, byte {overlongOffset}" &&
+                      overlongRead.Message.Contains("过长编码"),
+                    "S3-B4-DIAG: overlong UTF-8 序列应被拒绝并定位到序列起始字节");
+
+                // ---------- BOM + CRLF / LF 均合法 ----------
+                string bomText = "o 中文\r\nv 0 0 0\r\nv 1 0 0\r\nv 0 1 0\r\nf 1 2 3\r\n";
+                string bomPath = WriteBatch4Bytes(
+                    tempDir,
+                    "bom_crlf.obj",
+                    ConcatBatch4Bytes(new byte[] { 0xEF, 0xBB, 0xBF }, Encoding.UTF8.GetBytes(bomText)));
+                ModelReadResult bomRead = codec.Read(bomPath);
+                Check(bomRead.Success && bomRead.Document != null &&
+                      bomRead.Document.Meshes.Count == 1 && bomRead.Document.Meshes[0].Positions.Count == 3 &&
+                      bomRead.Document.Hierarchy.Count == 1 && bomRead.Document.Hierarchy[0].Name == "中文" &&
+                      bomRead.Report.ActualWarningCount == 0,
+                    "S3-B4-DIAG: UTF-8 BOM 与 CRLF 换行应正常解析且中文对象名无损");
+
+                string lfPath = WriteBatch4Bytes(
+                    tempDir,
+                    "lf.obj",
+                    Encoding.UTF8.GetBytes("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"));
+                ModelReadResult lfRead = codec.Read(lfPath);
+                Check(lfRead.Success && lfRead.Document != null && lfRead.Document.Meshes[0].Faces.Count == 1 &&
+                      lfRead.Report.ActualWarningCount == 0,
+                    "S3-B4-DIAG: LF 换行 OBJ 应正常解析");
+
+                // ---------- 大量警告之后出现非法编码：编码失败不能被警告上限掩盖 ----------
+                var invalidAfterWarnings = new StringBuilder();
+                for (int i = 0; i < 200; i++)
+                {
+                    invalidAfterWarnings.Append("g\n");
+                }
+
+                string warningPrefixText = invalidAfterWarnings.ToString();
+                int invalidAfterOffset = Encoding.UTF8.GetByteCount(warningPrefixText);
+                string invalidAfterPath = WriteBatch4Bytes(
+                    tempDir,
+                    "warnings_then_invalid_utf8.obj",
+                    ConcatBatch4Bytes(Encoding.UTF8.GetBytes(warningPrefixText), new byte[] { 0xFF }));
+                ModelReadResult invalidAfterRead = codec.Read(invalidAfterPath);
+                Check(!invalidAfterRead.Success && invalidAfterRead.ErrorCode == ModelErrorCode.InvalidFormat &&
+                      invalidAfterRead.Report != null &&
+                      invalidAfterRead.Report.Issues[0].Code == "invalid_encoding" &&
+                      invalidAfterRead.Report.Issues[0].Location == $"line 201, byte {invalidAfterOffset}",
+                    "S3-B4-DIAG: 即使前面存在大量警告，非法 UTF-8 仍应返回 InvalidFormat（不被警告上限掩盖）");
+            }
+            finally
+            {
+                try
+                {
+                    Directory.Delete(tempDir, true);
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning("[ReaderSelfTest] S3-B4 诊断临时目录清理失败：" + ex.Message);
+                }
+            }
+        }
+
+        private static ModelDocument NewBatch4GeometryDocument()
+        {
+            var codec = new ObjModelCodec();
+            return new ModelDocument("obj", codec.Capabilities, "memory://batch4.obj");
+        }
+
+        private static ModelMesh NewBatch4TriangleMesh(bool includeAttributes)
+        {
+            var mesh = new ModelMesh { Name = "tri" };
+            mesh.Positions.Add(new ModelVector3(0f, 0f, 0f));
+            mesh.Positions.Add(new ModelVector3(1f, 0f, 0f));
+            mesh.Positions.Add(new ModelVector3(0f, 1f, 0f));
+            if (includeAttributes)
+            {
+                mesh.TexCoords.Add(new ModelVector2(0f, 0f));
+                mesh.TexCoords.Add(new ModelVector2(1f, 0f));
+                mesh.TexCoords.Add(new ModelVector2(0f, 1f));
+                mesh.Normals.Add(new ModelVector3(0f, 0f, 1f));
+                mesh.Faces.Add(new ModelFace(new[] { 0, 1, 2 }, new[] { 0, 1, 2 }, new[] { 0, 0, 0 }, -1));
+            }
+            else
+            {
+                mesh.Faces.Add(new ModelFace(new[] { 0, 1, 2 }, null, null, -1));
+            }
+
+            return mesh;
+        }
+
+        private static ModelInspectionReport InspectBatch4Document(ModelDocument document)
+        {
+            var codec = new ObjModelCodec();
+            ModelInspectionReport parseReport = ModelInspectionReport.Create(
+                "obj", "memory://batch4.obj", codec.Capabilities, null, "模拟解析阶段报告");
+            return ObjSemanticInspector.BuildReport(document, parseReport);
+        }
+
+        private static void TestS3Batch4GeometryIndexDefense()
+        {
+            // ---------- 正常三角形：合法数据检测结果保持 ----------
+            ModelDocument cleanDoc = NewBatch4GeometryDocument();
+            ModelMesh cleanMesh = NewBatch4TriangleMesh(true);
+            cleanDoc.Meshes.Add(cleanMesh);
+            Check(ObjSemanticInspector.ClassifyArea(cleanMesh.Positions, new[] { 0, 1, 2 }) ==
+                  ObjSemanticInspector.GeometryAreaClassification.NonZeroArea,
+                "S3-B4-GEO: 合法三角形面积判定应为非零面积");
+            ModelInspectionReport cleanReport = InspectBatch4Document(cleanDoc);
+            Check(cleanReport.InspectionSupported && cleanReport.ErrorCount == 0 && cleanReport.WarningCount == 0 &&
+                  cleanReport.InfoCount == 0 && cleanReport.IsClean &&
+                  CountIssuesWithCode(cleanReport, "zero_area_face") == 0 &&
+                  CountIssuesWithCode(cleanReport, "invalid_face_index") == 0,
+                "S3-B4-GEO: 正常三角形不应报非法索引或零面积");
+
+            // ---------- 负索引 ----------
+            ModelDocument negativeDoc = NewBatch4GeometryDocument();
+            ModelMesh negativeMesh = NewBatch4TriangleMesh(false);
+            negativeMesh.Faces[0].PositionIndices[0] = -1;
+            negativeDoc.Meshes.Add(negativeMesh);
+            Check(ObjSemanticInspector.ClassifyArea(negativeMesh.Positions, negativeMesh.Faces[0].PositionIndices) ==
+                  ObjSemanticInspector.GeometryAreaClassification.InvalidData,
+                "S3-B4-GEO: 负索引面积分类应返回 InvalidData 而非零面积");
+            ModelInspectionReport negativeReport = InspectBatch4Document(negativeDoc);
+            Check(negativeReport.ErrorCount == 1 && negativeReport.HasErrors &&
+                  HasIssue(negativeReport, "invalid_face_index", ModelIssueSeverity.Error, "面 #0") &&
+                  CountIssuesWithCode(negativeReport, "zero_area_face") == 0 &&
+                  IssueMessageContains(negativeReport, "invalid_face_index", "角点 #0") &&
+                  IssueMessageContains(negativeReport, "invalid_face_index", "-1"),
+                "S3-B4-GEO: 负顶点索引应报 Error invalid_face_index，不得误报零面积或抛出越界异常");
+
+            // ---------- 超出数组范围 ----------
+            ModelDocument outOfRangeDoc = NewBatch4GeometryDocument();
+            ModelMesh outOfRangeMesh = NewBatch4TriangleMesh(false);
+            outOfRangeMesh.Faces[0].PositionIndices[1] = 99;
+            outOfRangeDoc.Meshes.Add(outOfRangeMesh);
+            Check(ObjSemanticInspector.ClassifyArea(outOfRangeMesh.Positions, outOfRangeMesh.Faces[0].PositionIndices) ==
+                  ObjSemanticInspector.GeometryAreaClassification.InvalidData,
+                "S3-B4-GEO: 越界索引面积分类应返回 InvalidData");
+            ModelInspectionReport outOfRangeReport = InspectBatch4Document(outOfRangeDoc);
+            Check(outOfRangeReport.ErrorCount == 1 &&
+                  HasIssue(outOfRangeReport, "invalid_face_index", ModelIssueSeverity.Error, "面 #0") &&
+                  CountIssuesWithCode(outOfRangeReport, "zero_area_face") == 0 &&
+                  IssueMessageContains(outOfRangeReport, "invalid_face_index", "99") &&
+                  IssueMessageContains(outOfRangeReport, "invalid_face_index", "0..2"),
+                "S3-B4-GEO: 越界顶点索引应报 Error invalid_face_index 并标明有效范围，不得误报零面积");
+
+            // ---------- 顶点数组为空 ----------
+            ModelDocument emptyPositionsDoc = NewBatch4GeometryDocument();
+            var emptyPositionsMesh = new ModelMesh { Name = "empty_positions" };
+            emptyPositionsMesh.Faces.Add(new ModelFace(new[] { 0, 1, 2 }, null, null, -1));
+            emptyPositionsDoc.Meshes.Add(emptyPositionsMesh);
+            Check(ObjSemanticInspector.ClassifyArea(emptyPositionsMesh.Positions, new[] { 0, 1, 2 }) ==
+                  ObjSemanticInspector.GeometryAreaClassification.InvalidData,
+                "S3-B4-GEO: 空顶点数组面积分类应返回 InvalidData");
+            ModelInspectionReport emptyPositionsReport = InspectBatch4Document(emptyPositionsDoc);
+            Check(emptyPositionsReport.ErrorCount == 1 &&
+                  HasIssue(emptyPositionsReport, "invalid_face_index", ModelIssueSeverity.Error, "面 #0") &&
+                  CountIssuesWithCode(emptyPositionsReport, "zero_area_face") == 0 &&
+                  IssueMessageContains(emptyPositionsReport, "invalid_face_index", "顶点数组为空"),
+                "S3-B4-GEO: 顶点数组为空时引用它的面应报 invalid_face_index Error，不应越界或误报零面积");
+
+            // ---------- 面角点数量不足 3 / 空数组防御 ----------
+            Check(Throws<ArgumentException>(() => new ModelFace(new[] { 0, 1 })),
+                "S3-B4-GEO: ModelFace 构造契约应拒绝少于 3 个角点的面");
+            Check(ObjSemanticInspector.ClassifyArea(cleanMesh.Positions, new[] { 0, 1 }) ==
+                  ObjSemanticInspector.GeometryAreaClassification.InvalidData,
+                "S3-B4-GEO: 角点数组不足 3 个时面积分类应返回 InvalidData");
+            Check(ObjSemanticInspector.ClassifyArea(cleanMesh.Positions, null) ==
+                  ObjSemanticInspector.GeometryAreaClassification.InvalidData &&
+                  ObjSemanticInspector.ClassifyArea(null, new[] { 0, 1, 2 }) ==
+                  ObjSemanticInspector.GeometryAreaClassification.InvalidData,
+                "S3-B4-GEO: 空角点数组/null 角点/null 顶点数组应安全返回 InvalidData");
+
+            // ---------- 重复顶点索引：保持既有 degenerate_face 语义，不调用面积分类 ----------
+            ModelDocument duplicateIndexDoc = NewBatch4GeometryDocument();
+            ModelMesh duplicateIndexMesh = NewBatch4TriangleMesh(true);
+            duplicateIndexMesh.Faces.Clear();
+            duplicateIndexMesh.Faces.Add(new ModelFace(new[] { 0, 1, 1 }, new[] { 0, 1, 1 }, new[] { 0, 0, 0 }, -1));
+            duplicateIndexDoc.Meshes.Add(duplicateIndexMesh);
+            ModelInspectionReport duplicateIndexReport = InspectBatch4Document(duplicateIndexDoc);
+            Check(duplicateIndexReport.ErrorCount == 0 &&
+                  HasIssue(duplicateIndexReport, "degenerate_face", ModelIssueSeverity.Warning, "面 #0") &&
+                  CountIssuesWithCode(duplicateIndexReport, "zero_area_face") == 0 &&
+                  CountIssuesWithCode(duplicateIndexReport, "invalid_face_index") == 0,
+                "S3-B4-GEO: 重复顶点索引仍应仅报 degenerate_face，不误报零面积或非法索引");
+
+            // ---------- 多网格 + 非法数据混合正常数据 ----------
+            ModelDocument mixedDoc = NewBatch4GeometryDocument();
+            ModelMesh validMesh = NewBatch4TriangleMesh(true);
+            validMesh.Name = "valid_mesh";
+            mixedDoc.Meshes.Add(validMesh);
+
+            var zeroAreaMesh = new ModelMesh { Name = "zero_area_mesh" };
+            zeroAreaMesh.Positions.Add(new ModelVector3(0f, 0f, 0f));
+            zeroAreaMesh.Positions.Add(new ModelVector3(1f, 0f, 0f));
+            zeroAreaMesh.Positions.Add(new ModelVector3(2f, 0f, 0f));
+            zeroAreaMesh.TexCoords.Add(new ModelVector2(0f, 0f));
+            zeroAreaMesh.TexCoords.Add(new ModelVector2(1f, 0f));
+            zeroAreaMesh.TexCoords.Add(new ModelVector2(0f, 1f));
+            zeroAreaMesh.Normals.Add(new ModelVector3(0f, 0f, 1f));
+            zeroAreaMesh.Faces.Add(new ModelFace(new[] { 0, 1, 2 }, new[] { 0, 1, 2 }, new[] { 0, 0, 0 }, -1));
+            mixedDoc.Meshes.Add(zeroAreaMesh);
+
+            ModelMesh invalidMesh = NewBatch4TriangleMesh(true);
+            invalidMesh.Name = "invalid_mesh";
+            invalidMesh.Faces[0].PositionIndices[2] = 77;
+            mixedDoc.Meshes.Add(invalidMesh);
+
+            ModelInspectionReport mixedReport = InspectBatch4Document(mixedDoc);
+            Check(mixedReport.ErrorCount == 1 && mixedReport.WarningCount == 1 &&
+                  CountIssuesWithCode(mixedReport, "zero_area_face") == 1 &&
+                  CountIssuesWithCode(mixedReport, "invalid_face_index") == 1 &&
+                  HasIssue(mixedReport, "zero_area_face", ModelIssueSeverity.Warning, "面 #0") &&
+                  HasIssue(mixedReport, "invalid_face_index", ModelIssueSeverity.Error, "面 #0") &&
+                  IssueMessageContains(mixedReport, "invalid_face_index", "77") &&
+                  CountIssuesWithCode(mixedReport, "degenerate_face") == 0,
+                "S3-B4-GEO: 多网格混合数据中合法网格不受影响，零面积网格报 Warning，非法索引网格单独报 Error，互不误判");
         }
 
         private static string ComputeRepairTestSha256(string path)

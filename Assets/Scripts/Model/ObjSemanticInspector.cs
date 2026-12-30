@@ -30,11 +30,7 @@ namespace AssetRepairTool.Model
                 throw new ArgumentNullException(nameof(parseReport));
             }
 
-            var collector = new IssueCollector();
-            for (int i = 0; i < parseReport.Issues.Count; i++)
-            {
-                collector.AddExisting(parseReport.Issues[i]);
-            }
+            var collector = new IssueCollector(parseReport);
 
             InspectDocument(document, collector);
 
@@ -47,7 +43,8 @@ namespace AssetRepairTool.Model
                 parseReport.Capabilities,
                 issues,
                 summary,
-                actualCounts);
+                actualCounts,
+                collector.ActualWarningCount);
         }
 
         // ------------------------------------------------------------------ 检测主流程
@@ -187,22 +184,57 @@ namespace AssetRepairTool.Model
 
                 int[] positions = face.PositionIndices;
                 bool repeatedIndex = false;
+                bool hasInvalidPositionIndex = false;
+                int firstInvalidCorner = -1;
+                int firstInvalidValue = 0;
                 distinctPositions.Clear();
-                for (int j = 0; j < positions.Length; j++)
+                if (positions != null)
                 {
-                    int index = positions[j];
-                    if (index >= 0 && index < positionCount)
+                    for (int j = 0; j < positions.Length; j++)
                     {
-                        usedPositions[index] = true;
-                    }
+                        int index = positions[j];
+                        if (index < 0 || index >= positionCount)
+                        {
+                            if (!hasInvalidPositionIndex)
+                            {
+                                hasInvalidPositionIndex = true;
+                                firstInvalidCorner = j;
+                                firstInvalidValue = index;
+                            }
+                        }
+                        else
+                        {
+                            usedPositions[index] = true;
+                        }
 
-                    if (!distinctPositions.Add(index))
-                    {
-                        repeatedIndex = true;
+                        if (!distinctPositions.Add(index))
+                        {
+                            repeatedIndex = true;
+                        }
                     }
                 }
 
-                if (positions.Length < 3)
+                if (positions == null)
+                {
+                    collector.Add(
+                        ModelIssueSeverity.Error,
+                        "invalid_face_index",
+                        $"面 #{fi} 缺少顶点索引数组，无法判定几何形状。",
+                        faceLocation);
+                }
+                else if (hasInvalidPositionIndex)
+                {
+                    // 非法索引属于数据错误，必须与正常的“共线/零面积”几何结果区分，不能调用面积判定或误报为零面积。
+                    string range = positionCount == 0
+                        ? "顶点数组为空"
+                        : $"有效范围 0..{positionCount - 1}";
+                    collector.Add(
+                        ModelIssueSeverity.Error,
+                        "invalid_face_index",
+                        $"面 #{fi} 的角点 #{firstInvalidCorner} 顶点索引为 {firstInvalidValue}，超出顶点数组范围（{range}）。",
+                        faceLocation);
+                }
+                else if (positions.Length < 3)
                 {
                     collector.Add(
                         ModelIssueSeverity.Warning,
@@ -218,7 +250,7 @@ namespace AssetRepairTool.Model
                         $"面 #{fi} 的角点中存在重复顶点索引（{positions.Length} 个角点仅 {distinctPositions.Count} 个不同顶点），属于退化面。",
                         faceLocation);
                 }
-                else if (IsZeroArea(mesh.Positions, positions))
+                else if (ClassifyArea(mesh.Positions, positions) == GeometryAreaClassification.ZeroArea)
                 {
                     collector.Add(
                         ModelIssueSeverity.Warning,
@@ -492,9 +524,39 @@ namespace AssetRepairTool.Model
                    Math.Abs((double)value.Z) > ExtremeCoordinateThreshold;
         }
 
-        /// <summary>Newell 法求多边形面积向量：长度约为面积两倍；相对最大边长平方判定是否退化为零面积。</summary>
-        private static bool IsZeroArea(List<ModelVector3> positions, int[] indices)
+        internal enum GeometryAreaClassification
         {
+            NonZeroArea = 0,
+            ZeroArea = 1,
+            InvalidData = 2
+        }
+
+        /// <summary>
+        /// 带索引防御的面面积分类：先校验顶点数组、角点数组与全部索引范围（负数/越界/空数组/少于 3 个角点均视为非法数据），
+        /// 校验通过后再用 Newell 法求多边形面积向量（相对最大边长平方判定零面积）。
+        /// 合法数据的面积判定公式与阈值与既有实现完全一致。
+        /// </summary>
+        internal static GeometryAreaClassification ClassifyArea(List<ModelVector3> positions, int[] indices)
+        {
+            if (positions == null || indices == null || indices.Length < 3)
+            {
+                return GeometryAreaClassification.InvalidData;
+            }
+
+            int positionCount = positions.Count;
+            if (positionCount == 0)
+            {
+                return GeometryAreaClassification.InvalidData;
+            }
+
+            for (int j = 0; j < indices.Length; j++)
+            {
+                if (indices[j] < 0 || indices[j] >= positionCount)
+                {
+                    return GeometryAreaClassification.InvalidData;
+                }
+            }
+
             double nx = 0d;
             double ny = 0d;
             double nz = 0d;
@@ -521,11 +583,13 @@ namespace AssetRepairTool.Model
 
             if (maxEdgeSq <= 0d)
             {
-                return true;
+                return GeometryAreaClassification.ZeroArea;
             }
 
             double normalLength = Math.Sqrt(nx * nx + ny * ny + nz * nz);
-            return normalLength <= 1e-10 * maxEdgeSq;
+            return normalLength <= 1e-10 * maxEdgeSq
+                ? GeometryAreaClassification.ZeroArea
+                : GeometryAreaClassification.NonZeroArea;
         }
 
         private static string FormatVector(ModelVector3 value)
@@ -629,7 +693,8 @@ namespace AssetRepairTool.Model
         {
             private readonly List<ModelInspectionIssue> _existing = new List<ModelInspectionIssue>();
             private readonly List<ModelInspectionIssue> _issues = new List<ModelInspectionIssue>();
-            private readonly Dictionary<string, int> _counts = new Dictionary<string, int>(StringComparer.Ordinal);
+            private readonly Dictionary<string, int> _actualCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            private readonly Dictionary<string, int> _semanticCounts = new Dictionary<string, int>(StringComparer.Ordinal);
             private readonly Dictionary<string, OverflowEntry> _overflow = new Dictionary<string, OverflowEntry>(StringComparer.Ordinal);
             private readonly List<string> _overflowOrder = new List<string>();
 
@@ -639,31 +704,60 @@ namespace AssetRepairTool.Model
                 public string FirstOmittedLocation;
             }
 
-            public void AddExisting(ModelInspectionIssue issue)
+            public IssueCollector(ModelInspectionReport parseReport)
             {
-                if (issue == null)
+                if (parseReport != null)
                 {
-                    return;
-                }
+                    for (int i = 0; i < parseReport.Issues.Count; i++)
+                    {
+                        ModelInspectionIssue issue = parseReport.Issues[i];
+                        if (issue == null)
+                        {
+                            continue;
+                        }
 
-                _existing.Add(issue);
-                string code = issue.Code ?? string.Empty;
-                _counts.TryGetValue(code, out int existingCount);
-                _counts[code] = existingCount + 1;
+                        _existing.Add(issue);
+                    }
+
+                    // 继承解析阶段的真实问题总数（含被解析警告上限截断、未逐条列出的警告），
+                    // 避免 Inspect 报告丢失解析阶段截断计数或把截断提示当成真实问题。
+                    foreach (KeyValuePair<string, int> pair in parseReport.ActualCodeCounts)
+                    {
+                        if (!string.IsNullOrEmpty(pair.Key) &&
+                            !string.Equals(pair.Key, "issue_limit_reached", StringComparison.Ordinal) &&
+                            pair.Value > 0)
+                        {
+                            _actualCounts[pair.Key] = pair.Value;
+                        }
+                    }
+
+                    _actualWarningCount = parseReport.ActualWarningCount;
+                }
             }
+
+            private int _actualWarningCount;
+            public int ActualWarningCount => _actualWarningCount;
 
             /// <summary>各问题代码的实际总数（包含被展示上限截断的条目；不含 issue_limit_reached 提示）。</summary>
             public Dictionary<string, int> BuildActualCounts()
             {
-                return new Dictionary<string, int>(_counts, StringComparer.Ordinal);
+                return new Dictionary<string, int>(_actualCounts, StringComparer.Ordinal);
             }
 
             public void Add(ModelIssueSeverity severity, string code, string message, string location)
             {
-                _counts.TryGetValue(code, out int count);
-                count++;
-                _counts[code] = count;
-                if (count <= MaxIssuesPerCode)
+                _actualCounts.TryGetValue(code, out int actualCount);
+                actualCount++;
+                _actualCounts[code] = actualCount;
+                if (severity == ModelIssueSeverity.Warning)
+                {
+                    _actualWarningCount++;
+                }
+
+                _semanticCounts.TryGetValue(code, out int semanticCount);
+                semanticCount++;
+                _semanticCounts[code] = semanticCount;
+                if (semanticCount <= MaxIssuesPerCode)
                 {
                     _issues.Add(new ModelInspectionIssue(severity, code, message, location ?? string.Empty));
                     return;
@@ -689,8 +783,8 @@ namespace AssetRepairTool.Model
                 {
                     string code = _overflowOrder[i];
                     OverflowEntry entry = _overflow[code];
-                    int total = _counts[code];
-                    int omitted = total - MaxIssuesPerCode;
+                    int total = _actualCounts[code];
+                    int omitted = _semanticCounts[code] - MaxIssuesPerCode;
                     string message =
                         $"「{code}」类问题共 {total} 个，报告仅列出前 {MaxIssuesPerCode} 个，另有 {omitted} 个未逐条列出" +
                         $"（首个未列出位置：{entry.FirstOmittedLocation}）。";
