@@ -340,9 +340,8 @@ namespace AssetRepairTool.Modules
 
                 RefreshInspectionPanel();
 
-                // 修复区与选中素材保持一致；选中项未变时保留已有预览/结果，不做重置。
-                if (!_repairFlow.Presenter.HasSelection ||
-                    !string.Equals(_repairFlow.Presenter.AssetId, SelectedItem.Id, StringComparison.Ordinal))
+                // 修复区与选中素材保持一致；同一素材（相同 Id 且同一快照引用）保留已有预览/结果，不做重置。
+                if (!IsRepairSelectionCurrent(SelectedItem))
                 {
                     InvalidateScheduledRepair();
                     _repairFlow.SelectAsset(SelectedItem);
@@ -367,6 +366,8 @@ namespace AssetRepairTool.Modules
         /// <summary>
         /// 切换选中模型：只按素材 ID 取出记录并做只读文件状态复检（由服务完成），
         /// 文件状态变化则旧报告失效；不重复执行完整 OBJ 检测。
+        /// 幂等约定：重复点击同一素材（相同 Id 且同一 FileSnapshot 引用）不清除输出路径/有效预览/执行结果/规则勾选，
+        /// 但仍执行只读文件状态复检并刷新检测面板；不同素材或同一 Id 的新快照会重置修复状态。
         /// </summary>
         protected override void OnSelectedItemChanged(AssetItem item)
         {
@@ -375,8 +376,13 @@ namespace AssetRepairTool.Modules
                 return;
             }
 
-            InvalidateScheduledRepair();
-            _repairFlow.SelectAsset(item);
+            bool sameSelection = IsRepairSelectionCurrent(item);
+            if (!sameSelection)
+            {
+                InvalidateScheduledRepair();
+                _repairFlow.SelectAsset(item);
+            }
+
             RefreshRepairPanel();
 
             if (item == null)
@@ -389,6 +395,58 @@ namespace AssetRepairTool.Modules
             ModelInspectionEntry entry = _inspection.RevalidateSelection(item);
             _presenter.SetSelection(entry, item.FileName);
             RefreshInspectionPanel();
+
+            if (sameSelection)
+            {
+                // 重复点击同一素材：保留修复状态，但必须继续做文件状态复检；源文件被修改/复检失败时旧预览失效。
+                ApplyRepairSourceRecheck(item);
+                RefreshRepairPanel();
+            }
+        }
+
+        /// <summary>当前修复流程是否已绑定到同一素材状态（相同 Id 且同一 FileSnapshot 引用）。</summary>
+        private bool IsRepairSelectionCurrent(AssetItem item)
+        {
+            if (item == null)
+            {
+                return false;
+            }
+
+            ModelRepairFlow flow = _repairFlow;
+            ModelRepairPresenter repairPresenter = flow.Presenter;
+            return repairPresenter.HasSelection &&
+                   flow.CurrentItem != null &&
+                   ModelRepairFlow.IsSameAssetSelection(flow.CurrentItem, item);
+        }
+
+        /// <summary>对当前素材执行只读文件状态复检；复检失败或异常时使旧修复预览失效（保留历史结果），不写任何文件。</summary>
+        private void ApplyRepairSourceRecheck(AssetItem item)
+        {
+            if (_disposed || item == null)
+            {
+                return;
+            }
+
+            FileRecheckResult recheck;
+            try
+            {
+                recheck = item.FileSnapshot != null
+                    ? _recheckService.Recheck(item.FileSnapshot)
+                    : null;
+            }
+            catch (Exception ex)
+            {
+                _repairFlow.OnSourceFileRecheck(false, $"复检文件状态时发生异常：{ex.GetType().Name}: {ex.Message}");
+                return;
+            }
+
+            if (recheck == null || !recheck.IsValid)
+            {
+                string message = recheck != null && !string.IsNullOrWhiteSpace(recheck.Message)
+                    ? recheck.Message
+                    : "未记录导入时的文件状态快照，无法确认源文件状态。";
+                _repairFlow.OnSourceFileRecheck(false, message);
+            }
         }
 
         public override void OnActivated()
@@ -404,33 +462,7 @@ namespace AssetRepairTool.Modules
             RefreshInspectionPanel();
 
             // 修复区：文件状态复检失败时使旧预览失效（不重新执行完整修复预览），保留历史结果记录。
-            FileRecheckResult recheck;
-            try
-            {
-                recheck = SelectedItem.FileSnapshot != null
-                    ? _recheckService.Recheck(SelectedItem.FileSnapshot)
-                    : null;
-            }
-            catch (Exception ex)
-            {
-                recheck = null;
-                _repairFlow.OnSourceFileRecheck(false, $"复检文件状态时发生异常：{ex.GetType().Name}: {ex.Message}");
-                RefreshRepairPanel();
-                return;
-            }
-
-            if (recheck == null || !recheck.IsValid)
-            {
-                string message = recheck != null && !string.IsNullOrWhiteSpace(recheck.Message)
-                    ? recheck.Message
-                    : "未记录导入时的文件状态快照，无法确认源文件状态。";
-                _repairFlow.OnSourceFileRecheck(false, message);
-            }
-            else
-            {
-                _repairFlow.OnSourceFileRecheck(true, null);
-            }
-
+            ApplyRepairSourceRecheck(SelectedItem);
             RefreshRepairPanel();
         }
 
@@ -881,6 +913,56 @@ namespace AssetRepairTool.Modules
             }
 
             RefreshRepairPanel();
+        }
+
+        /// <summary>
+        /// 受控自测辅助：修复卡片交互事件是否已绑定（初始化后为 true，Dispose 后为 false，重复 Initialize 不会重复绑定）。
+        /// 仅暴露生命周期状态，正式界面不依赖该属性。
+        /// </summary>
+        public bool IsRepairUiBound => _uiWired;
+
+        /// <summary>
+        /// 受控自测辅助：以与点击修复卡片按钮相同的处理入口触发指定操作（choose / preview / execute），
+        /// 供无法在无头环境派发 UI 指针事件的自动化测试使用；操作仍经过真实状态转换与文件复检。
+        /// Dispose 后或未知操作返回 false 且不执行任何逻辑。
+        /// </summary>
+        public bool SimulateRepairButtonForTesting(string buttonName)
+        {
+            if (_disposed || !_uiWired)
+            {
+                return false;
+            }
+
+            switch (buttonName)
+            {
+                case "choose":
+                    OnChooseOutputClicked();
+                    return true;
+                case "preview":
+                    OnPreviewClicked();
+                    return true;
+                case "execute":
+                    OnExecuteClicked();
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>
+        /// 受控自测辅助：切换指定修复规则（与复选框值变化回调走同一 OnRuleToggled 状态更新），
+        /// 供无法在无头环境派发 UI 事件的自动化测试使用；返回规则状态是否发生变化。
+        /// </summary>
+        public bool SimulateRepairRuleToggleForTesting(string ruleId, bool selected)
+        {
+            if (_disposed || !_uiWired)
+            {
+                return false;
+            }
+
+            bool changed = _repairFlow.SetRuleSelected(ruleId, selected);
+            RefreshRepairPanel();
+            return changed;
         }
 
         private void InvalidateScheduledRepair()

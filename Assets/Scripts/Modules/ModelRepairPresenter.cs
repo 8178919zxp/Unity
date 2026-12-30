@@ -927,6 +927,8 @@ namespace AssetRepairTool.Modules
         /// <summary>
         /// 切换选中素材：清理输出路径、预览与结果，使旧预览立即失效；规则恢复默认三项全选，
         /// 避免上一个模型的规则选择意外沿用到新模型。规则勾选在当前模型内保持不变。
+        /// 幂等约定：同一素材（相同 Id 且同一 FileSnapshot 引用）重复选中不做任何重置，
+        /// 保留输出路径、有效预览、执行结果与用户规则勾选；相同 Id 但快照引用变化视为素材状态变化并重置。
         /// </summary>
         public void SetSelection(AssetItem item)
         {
@@ -934,6 +936,14 @@ namespace AssetRepairTool.Modules
             {
                 ResetRuleSelectionToDefault();
                 SetNoSelection();
+                return;
+            }
+
+            if (_hasSelection &&
+                string.Equals(_assetId, item.Id ?? string.Empty, StringComparison.Ordinal) &&
+                ReferenceEquals(_snapshot, item.FileSnapshot))
+            {
+                _fileName = item.FileName ?? string.Empty;
                 return;
             }
 

@@ -111,6 +111,8 @@ namespace AssetRepairTool.EditorTools
                 TestS3Batch2SourceMtlFidelity();
                 TestS3Batch2DocumentCompare();
                 TestS3Batch2ReportTotalsAndWhitelist();
+                TestS3Batch3RepeatedSelection();
+                TestS3Batch3RepeatedSelectionController();
 
                 Check(changedModules.Contains(ModuleType.Model3D), "Model3D 列表变更事件应被触发");
                 Check(changedModules.Contains(ModuleType.Audio), "Audio 列表变更事件应被触发");
@@ -6932,6 +6934,376 @@ namespace AssetRepairTool.EditorTools
                 "S3-B2-RPT: 界面状态名称应明确区分“存在无法无损保留的数据”");
         }
 
+        // ================================================================== 第四阶段 S3 审查整改第三批：重复选中幂等与测试去反射
+
+        private static AssetItem CloneAssetItemWithNewSnapshot(AssetItem original)
+        {
+            AssetFileSnapshot old = original.FileSnapshot;
+            var newSnapshot = new AssetFileSnapshot(
+                original.FullPath,
+                original.FileName,
+                original.Extension,
+                original.FileSize,
+                old != null && old.HasLastWriteTime ? old.LastWriteTimeUtc.AddSeconds(1) : new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+                old != null ? old.ContentSha256 : null);
+            return new AssetItem(
+                original.ModuleType,
+                original.FileName,
+                original.FullPath,
+                original.Extension,
+                original.FileSize,
+                original.Status,
+                original.Info,
+                original.ImportedAt,
+                original.Id,
+                original.ErrorMessage,
+                newSnapshot);
+        }
+
+        private static void TestS3Batch3RepeatedSelection()
+        {
+            // ---------- Presenter 幂等：同 Id + 同快照引用保留；同 Id 新快照重置 ----------
+            using (var env = new RepairTestEnv())
+            {
+                string source = env.CopySourceFixture("repair_unused_vertex.obj", "p3_presenter.obj");
+                AssetItem item = env.Import(source);
+                CheckPresenterIdempotency(env, item);
+            }
+
+            // ---------- Flow 全流程状态转换 ----------
+            using (var env = new RepairTestEnv())
+            {
+                string source = env.CopySourceFixture("repair_unused_vertex.obj", "flow3_repeat.obj");
+                string otherSource = env.CopySourceFixture("repair_unused_normal.obj", "flow3_other.obj");
+                AssetItem item = env.Import(source);
+                AssetItem otherItem = env.Import(otherSource);
+                var picker = new StubFileSavePicker();
+                var flow = new ModelRepairFlow(env.Service, picker);
+                ModelRepairPresenter p = flow.Presenter;
+                string outputPath = env.OutputPath("flow3_repeat_out.obj");
+
+                flow.SelectAsset(item);
+                picker.Handler = _ => FilePickResult.Success(new[] { outputPath });
+                Check(flow.ChooseOutputPath() == SavePathPickOutcome.Chosen, "S3-B3-F: 选择输出路径成功");
+                ModelRepairPreview preview1 = flow.BuildPreview();
+                Check(preview1 != null && preview1.CanExecute && p.HasPreview && p.CanExecute &&
+                      p.OutputPath == outputPath,
+                    "S3-B3-F: 首次预览就绪");
+
+                // A1. 预览就绪后重复点击同一素材：不清除输出路径/预览/规则
+                flow.SelectAsset(item);
+                Check(p.HasPreview && p.CanExecute && p.Phase == ModelRepairPhase.PreviewReady &&
+                      p.OutputPath == outputPath && p.SelectedRuleCount == 3,
+                    "S3-B3-F: 预览就绪后重复选中同一素材应保留输出路径与有效预览");
+
+                // A2. 修改规则后重复点击：保留修改后的规则选择与失效状态
+                Check(flow.SetRuleSelected(UnusedNormalRepairRule.RuleIdValue, false) &&
+                      p.Phase == ModelRepairPhase.PreviewInvalidated && p.SelectedRuleCount == 2,
+                    "S3-B3-F: 取消规则后预览失效");
+                flow.SelectAsset(item);
+                Check(p.Phase == ModelRepairPhase.PreviewInvalidated &&
+                      p.SelectedRuleCount == 2 &&
+                      !p.IsRuleSelected(UnusedNormalRepairRule.RuleIdValue) &&
+                      p.IsRuleSelected(UnusedVertexRepairRule.RuleIdValue) &&
+                      p.IsRuleSelected(UnusedTexCoordRepairRule.RuleIdValue) &&
+                      p.OutputPath == outputPath &&
+                      !p.HasPreview && !p.CanExecute,
+                    "S3-B3-F: 修改规则后重复选中同一素材应保留规则勾选、输出路径与失效状态");
+
+                // 恢复规则、重新预览并执行成功
+                Check(flow.SetRuleSelected(UnusedNormalRepairRule.RuleIdValue, true), "S3-B3-F: 恢复规则勾选");
+                ModelRepairPreview preview2 = flow.BuildPreview();
+                Check(preview2 != null && preview2.CanExecute && p.CanExecute,
+                    "S3-B3-F: 恢复规则后可重新生成有效预览");
+                Check(flow.BeginExecute(), "S3-B3-F: 可进入执行中状态");
+                flow.SelectAsset(item);
+                Check(flow.HasPendingExecution,
+                    "S3-B3-F: 执行排队期间重复选中同一素材不得取消本次执行");
+                ModelRepairResult successResult = flow.CompleteExecute();
+                Check(successResult != null && successResult.Success &&
+                      p.Phase == ModelRepairPhase.Succeeded && p.HasResult &&
+                      ReferenceEquals(p.Result, successResult),
+                    "S3-B3-F: 重复选中后执行仍按原任务成功完成");
+
+                // A3. 执行成功后重复点击：保留已展示结果、输出路径与规则
+                flow.SelectAsset(item);
+                Check(p.Phase == ModelRepairPhase.Succeeded &&
+                      p.HasResult && ReferenceEquals(p.Result, successResult) &&
+                      p.OutputPath == outputPath && p.SelectedRuleCount == 3 &&
+                      !p.CanExecute,
+                    "S3-B3-F: 执行成功后重复选中同一素材应保留执行结果、输出路径与规则");
+
+                // A4. 执行失败后重复点击：保留失败结果与输出路径
+                flow.SelectAsset(otherItem);
+                string otherOut = env.OutputPath("flow3_other_out.obj");
+                picker.Handler = _ => FilePickResult.Success(new[] { otherOut });
+                flow.ChooseOutputPath();
+                ModelRepairPreview otherPreview = flow.BuildPreview();
+                Check(otherPreview != null && otherPreview.CanExecute, "S3-B3-F: 切换素材后可生成预览");
+                File.WriteAllText(otherOut, "EXISTING_CONTENT", new UTF8Encoding(false));
+                Check(flow.BeginExecute(), "S3-B3-F: 冲突输出场景进入执行中状态");
+                ModelRepairResult failedResult = flow.CompleteExecute();
+                Check(failedResult != null && !failedResult.Success &&
+                      p.Phase == ModelRepairPhase.Failed && p.HasResult &&
+                      ReferenceEquals(p.Result, failedResult),
+                    "S3-B3-F: 冲突输出场景执行失败并展示失败结果");
+                flow.SelectAsset(otherItem);
+                Check(p.Phase == ModelRepairPhase.Failed && p.HasResult &&
+                      ReferenceEquals(p.Result, failedResult) &&
+                      p.OutputPath == otherOut && p.SelectedRuleCount == 3,
+                    "S3-B3-F: 执行失败后重复选中同一素材应保留失败结果与输出路径");
+
+                // B1. 切换到不同素材：清理旧预览/结果/输出路径，规则恢复默认
+                flow.SelectAsset(item);
+                picker.Handler = _ => FilePickResult.Success(new[] { outputPath + ".diff.obj" });
+                flow.ChooseOutputPath();
+                flow.BuildPreview();
+                flow.SelectAsset(otherItem);
+                Check(!p.HasResult && !p.HasPreview && !p.CanExecute &&
+                      p.OutputPath.Length == 0 && p.Phase == ModelRepairPhase.Idle &&
+                      p.SelectedRuleCount == 3 &&
+                      string.Equals(p.AssetId, otherItem.Id, StringComparison.Ordinal),
+                    "S3-B3-F: 切换到不同素材必须清理旧预览/结果/输出路径并恢复默认规则");
+
+                // B2. 同一 ID 但 FileSnapshot 引用变化：视为素材状态变化，旧预览/结果清除
+                string snapOut = env.OutputPath("flow3_snap_out.obj");
+                flow.SelectAsset(item);
+                picker.Handler = _ => FilePickResult.Success(new[] { snapOut });
+                flow.ChooseOutputPath();
+                ModelRepairPreview snapPreview = flow.BuildPreview();
+                flow.SetRuleSelected(UnusedTexCoordRepairRule.RuleIdValue, false);
+                flow.SetRuleSelected(UnusedNormalRepairRule.RuleIdValue, false);
+                Check(snapPreview != null && snapPreview.CanExecute && p.OutputPath == snapOut &&
+                      p.SelectedRuleCount == 1,
+                    "S3-B3-F: 新快照场景前准备（有效状态与自定义规则）");
+                AssetItem sameIdNewSnapshot = CloneAssetItemWithNewSnapshot(item);
+                flow.SelectAsset(sameIdNewSnapshot);
+                Check(!p.HasPreview && !p.HasResult && !p.CanExecute &&
+                      p.OutputPath.Length == 0 && p.Phase == ModelRepairPhase.Idle &&
+                      p.SelectedRuleCount == 3 &&
+                      p.IsRuleSelected(UnusedTexCoordRepairRule.RuleIdValue) &&
+                      p.IsRuleSelected(UnusedNormalRepairRule.RuleIdValue) &&
+                      string.Equals(p.AssetId, item.Id, StringComparison.Ordinal),
+                    "S3-B3-F: 同一 ID 但 FileSnapshot 引用变化必须视为状态变化：清除旧预览/结果/路径并恢复默认规则");
+                p.SetPreview(snapPreview, AllObjRepairRuleIds);
+                Check(!p.HasPreview && !p.CanExecute &&
+                      p.Phase == ModelRepairPhase.PreviewInvalidated &&
+                      p.StatusText == "预览生成失败",
+                    "S3-B3-F: 新快照后尝试绑定旧预览必须被拒绝（ID+快照双重绑定）");
+
+                // B5. 清空选中：所有状态清理
+                flow.SelectAsset(item);
+                picker.Handler = _ => FilePickResult.Success(new[] { env.OutputPath("flow3_clear_out.obj") });
+                flow.ChooseOutputPath();
+                flow.BuildPreview();
+                flow.SelectAsset(null);
+                Check(p.Phase == ModelRepairPhase.NoSelection && !p.HasSelection &&
+                      !p.HasPreview && !p.HasResult && p.OutputPath.Length == 0 &&
+                      p.SelectedRuleCount == 3,
+                    "S3-B3-F: 清空选中（清空列表/删除当前）清理全部修复状态");
+            }
+        }
+
+        private static void CheckPresenterIdempotency(RepairTestEnv env, AssetItem item)
+        {
+            var presenter = new ModelRepairPresenter();
+            presenter.SetSelection(item);
+            string outputPath = env.OutputPath("p3_presenter_out.obj");
+            ModelRepairPreview preview = env.Service.BuildPreview(item, outputPath, AllObjRepairRuleIds);
+            presenter.SetOutputPath(outputPath);
+            presenter.SetPreview(preview, AllObjRepairRuleIds);
+            Check(presenter.CanExecute && presenter.HasPreview && presenter.OutputPath == outputPath,
+                "S3-B3-P: Presenter 准备有效预览");
+
+            // 同素材（相同 Id 与 FileSnapshot 引用）重复 SetSelection 不得重置任何状态
+            presenter.SetSelection(item);
+            Check(presenter.HasPreview && presenter.CanExecute && presenter.OutputPath == outputPath &&
+                  presenter.Phase == ModelRepairPhase.PreviewReady && presenter.SelectedRuleCount == 3,
+                "S3-B3-P: 同 Id 同快照重复 SetSelection 保留输出路径、有效预览与规则选择");
+
+            presenter.SetRuleSelected(UnusedNormalRepairRule.RuleIdValue, false);
+            string invalidatedHint = presenter.HintText;
+            presenter.SetSelection(item);
+            Check(presenter.Phase == ModelRepairPhase.PreviewInvalidated &&
+                  presenter.OutputPath == outputPath &&
+                  presenter.SelectedRuleCount == 2 &&
+                  !presenter.IsRuleSelected(UnusedNormalRepairRule.RuleIdValue) &&
+                  presenter.HintText == invalidatedHint,
+                "S3-B3-P: 修改规则后重复 SetSelection 保留规则选择、输出路径与失效提示");
+
+            // 同 Id 新快照引用 → 必须重置
+            AssetItem newSnapshotItem = CloneAssetItemWithNewSnapshot(item);
+            presenter.SetSelection(newSnapshotItem);
+            Check(presenter.Phase == ModelRepairPhase.Idle && !presenter.HasPreview &&
+                  presenter.OutputPath.Length == 0 && presenter.SelectedRuleCount == 3 &&
+                  presenter.IsRuleSelected(UnusedNormalRepairRule.RuleIdValue),
+                "S3-B3-P: 同 Id 但 FileSnapshot 引用变化必须重置输出路径/预览/规则为默认状态");
+
+            // 不同素材（不同 Id）→ 重置
+            string otherSource = env.CopySourceFixture("repair_unused_texcoord.obj", "p3_presenter_other.obj");
+            AssetItem other = env.Import(otherSource);
+            presenter.SetOutputPath(outputPath);
+            presenter.SetPreview(preview, AllObjRepairRuleIds);
+            presenter.SetRuleSelected(UnusedVertexRepairRule.RuleIdValue, false);
+            presenter.SetSelection(other);
+            Check(presenter.Phase == ModelRepairPhase.Idle && !presenter.HasPreview &&
+                  presenter.OutputPath.Length == 0 && presenter.SelectedRuleCount == 3 &&
+                  string.Equals(presenter.AssetId, other.Id, StringComparison.Ordinal),
+                "S3-B3-P: 切换不同素材重置输出路径/预览/规则并绑定新素材 ID");
+
+            presenter.SetSelection(null);
+            Check(presenter.Phase == ModelRepairPhase.NoSelection && !presenter.HasSelection &&
+                  presenter.SelectedRuleCount == 3,
+                "S3-B3-P: SetSelection(null) 清理选中状态");
+        }
+
+        private static void TestS3Batch3RepeatedSelectionController()
+        {
+            VisualTreeAsset template = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>("Assets/UI/UXML/Modules/ModelPage.uxml");
+            Check(template != null, "S3-B3-C: 模型页 UXML 模板可加载");
+            if (template == null)
+            {
+                return;
+            }
+
+            using (var env = new RepairTestEnv())
+            {
+                var inspection = new ModelInspectionService(env.Logging, env.Gate, env.Recheck, env.CodecRegistry);
+                var savePicker = new StubFileSavePicker();
+                ModelPageController controller = null;
+                try
+                {
+                    controller = new ModelPageController(
+                        template,
+                        env.Logging,
+                        env.ImportService,
+                        env.Gate,
+                        inspection,
+                        env.Service,
+                        savePicker,
+                        env.Recheck);
+                    controller.Initialize();
+                    VisualElement root = controller.Root;
+                    Button choose = root.Q<Button>("btn-repair-choose-output");
+                    Button previewButton = root.Q<Button>("btn-repair-preview");
+                    Button executeButton = root.Q<Button>("btn-repair-execute");
+                    Toggle vertexToggle = root.Q<Toggle>("repair-rule-vertices");
+                    Toggle normalToggle = root.Q<Toggle>("repair-rule-normals");
+                    Label statusLabel = root.Q<Label>("repair-status");
+                    Label outputLabel = root.Q<Label>("repair-output-path");
+                    Label totalLabel = root.Q<Label>("repair-preview-total");
+
+                    string source = env.CopySourceFixture("repair_unused_vertex.obj", "ctrl3_repeat.obj");
+                    AssetItem item = env.Import(source);
+                    Check(controller.TrySelectAsset(item.Id), "S3-B3-C: 按 ID 选中导入的素材成功");
+                    string outputPath = env.OutputPath("ctrl3_repeat_out.obj");
+                    savePicker.Handler = _ => FilePickResult.Success(new[] { outputPath });
+                    Check(controller.SimulateRepairButtonForTesting("choose") && outputLabel.text.Contains("ctrl3_repeat_out.obj") &&
+                          savePicker.CallCount == 1,
+                        "S3-B3-C: 点击选择路径后显示输出路径");
+                    Check(controller.SimulateRepairButtonForTesting("preview") &&
+                          statusLabel.text == "预览就绪：可执行修复" &&
+                          executeButton.enabledSelf && totalLabel.text.Contains("3"),
+                        "S3-B3-C: 点击生成预览后进入可执行状态");
+
+                    // 预览完成后重复点击同一素材 → 保持可执行
+                    string readyTotal = totalLabel.text;
+                    Check(controller.TrySelectAsset(item.Id) &&
+                          statusLabel.text == "预览就绪：可执行修复" &&
+                          executeButton.enabledSelf &&
+                          totalLabel.text == readyTotal &&
+                          outputLabel.text.Contains("ctrl3_repeat_out.obj"),
+                        "S3-B3-C: 预览完成后重复点击同一素材保持有效预览/输出路径/执行按钮可用");
+
+                    // 修改规则后重复点击 → 保持修改后的规则与失效状态
+                    Check(controller.SimulateRepairRuleToggleForTesting(UnusedNormalRepairRule.RuleIdValue, false),
+                        "S3-B3-C: 切换规则状态应使规则变化");
+                    Check(statusLabel.text == "预览已失效" && !executeButton.enabledSelf && !normalToggle.value,
+                        "S3-B3-C: 取消规则后旧预览失效且执行不可用");
+                    controller.TrySelectAsset(item.Id);
+                    Check(statusLabel.text == "预览已失效" && !executeButton.enabledSelf &&
+                          !normalToggle.value && vertexToggle.value &&
+                          outputLabel.text.Contains("ctrl3_repeat_out.obj"),
+                        "S3-B3-C: 修改规则后重复点击同一素材保留规则勾选、失效状态与输出路径");
+
+                    // 恢复规则并重新预览，再验证重复点击仍保持预览
+                    Check(controller.SimulateRepairRuleToggleForTesting(UnusedNormalRepairRule.RuleIdValue, true) &&
+                          normalToggle.value,
+                        "S3-B3-C: 重新勾选规则恢复");
+                    Check(controller.SimulateRepairButtonForTesting("preview") &&
+                          statusLabel.text == "预览就绪：可执行修复" &&
+                          executeButton.enabledSelf,
+                        "S3-B3-C: 恢复规则后重新生成预览成功");
+                    controller.TrySelectAsset(item.Id);
+                    Check(statusLabel.text == "预览就绪：可执行修复" && executeButton.enabledSelf,
+                        "S3-B3-C: 再次重复点击同一素材仍保持有效预览");
+
+                    // 源文件被外部修改后重复点击：仍执行文件复检并使旧预览失效
+                    File.AppendAllText(source, "v 7 7 7\n", new UTF8Encoding(false));
+                    controller.TrySelectAsset(item.Id);
+                    Check(statusLabel.text == "预览已失效" && !executeButton.enabledSelf &&
+                          !File.Exists(outputPath),
+                        "S3-B3-C: 重复点击时源文件被外部修改，文件复检仍生效并使旧预览失效");
+                    controller.SimulateRepairButtonForTesting("execute");
+                    Check(!File.Exists(outputPath),
+                        "S3-B3-C: 旧预览失效后点击执行不会生成输出文件（不得跳过文件安全检查）");
+
+                    // 切换到其他素材再切回：不得保留旧素材状态/输出路径
+                    string otherSource = env.CopySourceFixture("repair_unused_normal.obj", "ctrl3_other.obj");
+                    AssetItem otherItem = env.Import(otherSource);
+                    Check(controller.TrySelectAsset(otherItem.Id) &&
+                          statusLabel.text == "尚未生成预览" &&
+                          outputLabel.text == "尚未选择输出路径" &&
+                          !executeButton.enabledSelf,
+                        "S3-B3-C: 切换到其他素材清理旧素材输出路径/预览/失效提示");
+
+                    // 删除当前素材 & 清空列表：状态清理（使用未被修改的新素材）
+                    string deleteSource = env.CopySourceFixture("repair_unused_vertex.obj", "ctrl3_delete.obj");
+                    AssetItem deleteItem = env.Import(deleteSource);
+                    Check(controller.TrySelectAsset(deleteItem.Id), "S3-B3-C: 选中新素材用于删除场景成功");
+                    savePicker.Handler = _ => FilePickResult.Success(new[] { env.OutputPath("ctrl3_del_out.obj") });
+                    controller.SimulateRepairButtonForTesting("choose");
+                    controller.SimulateRepairButtonForTesting("preview");
+                    Check(statusLabel.text == "预览就绪：可执行修复", "S3-B3-C: 删除前预览就绪");
+                    env.ImportService.Remove(ModuleType.Model3D, deleteItem.Id);
+                    Check(statusLabel.text == "未选择模型" &&
+                          outputLabel.text == "尚未选择输出路径" &&
+                          root.Q<Label>("repair-result-status").text == "尚未执行修复" &&
+                          !executeButton.enabledSelf,
+                        "S3-B3-C: 删除当前素材后清理关联修复状态且不可继续执行旧预览");
+
+                    Check(controller.TrySelectAsset(otherItem.Id), "S3-B3-C: 删除后选择另一素材成功");
+                    savePicker.Handler = _ => FilePickResult.Success(new[] { env.OutputPath("ctrl3_clear_out.obj") });
+                    controller.SimulateRepairButtonForTesting("choose");
+                    controller.SimulateRepairButtonForTesting("preview");
+                    env.ImportService.Clear(ModuleType.Model3D);
+                    Check(statusLabel.text == "未选择模型" &&
+                          outputLabel.text == "尚未选择输出路径" &&
+                          root.Q<Label>("repair-result-status").text == "尚未执行修复" &&
+                          !executeButton.enabledSelf &&
+                          !normalToggle.enabledSelf,
+                        "S3-B3-C: 清空列表后清理全部选中/预览/输出路径/规则操作状态");
+
+                    // 同一路径重新导入：按新素材身份处理，不保留旧预览/路径
+                    AssetImportResult reimported = env.ImportService.ImportPath(ModuleType.Model3D, source);
+                    Check(reimported != null && reimported.Success && reimported.Item != null &&
+                          controller.TrySelectAsset(reimported.Item.Id) &&
+                          statusLabel.text == "尚未生成预览" &&
+                          outputLabel.text == "尚未选择输出路径" &&
+                          !executeButton.enabledSelf &&
+                          totalLabel.text == "—",
+                        "S3-B3-C: 同一路径重新导入按新素材身份处理，无旧预览/输出路径残留");
+                }
+                finally
+                {
+                    if (controller != null)
+                    {
+                        controller.Dispose();
+                    }
+                }
+            }
+        }
+
         private static string ComputeRepairTestSha256(string path)
         {
             using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
@@ -7695,41 +8067,6 @@ namespace AssetRepairTool.EditorTools
             }
         }
 
-        private static int CountClickableHandlers(Button button)
-        {
-            if (button == null)
-            {
-                return -1;
-            }
-
-            try
-            {
-                Clickable clickable = button.clickable;
-                if (clickable == null)
-                {
-                    return 0;
-                }
-
-                System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance |
-                                                       System.Reflection.BindingFlags.NonPublic |
-                                                       System.Reflection.BindingFlags.Public;
-                foreach (System.Reflection.FieldInfo field in typeof(Clickable).GetFields(flags))
-                {
-                    if (field.FieldType == typeof(Action))
-                    {
-                        Action handler = field.GetValue(clickable) as Action;
-                        return handler == null ? 0 : handler.GetInvocationList().Length;
-                    }
-                }
-
-                return -1;
-            }
-            catch (Exception)
-            {
-                return -1;
-            }
-        }
-
         private static void TestModelPageRepairUiWiring()
         {
             VisualTreeAsset template = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>("Assets/UI/UXML/Modules/ModelPage.uxml");
@@ -7787,18 +8124,42 @@ namespace AssetRepairTool.EditorTools
                           root.Q<Label>("repair-hint").text.Contains("OBJ"),
                         "S3-UI-C: 修复卡片初始文案为空状态且提示明确");
 
-                    int beforeChoose = CountClickableHandlers(choose);
-                    int beforePreview = CountClickableHandlers(preview);
-                    int beforeExecute = CountClickableHandlers(execute);
-                    Check(beforeChoose >= 1 && beforePreview >= 1 && beforeExecute >= 1,
-                        "S3-UI-C: 初始化后修复按钮已订阅点击处理器");
+                    // P3-08：不再通过反射读取 Clickable 私有字段，改用受控自测入口 + 公开生命周期状态验证绑定生命周期。
+                    Check(controller.IsRepairUiBound, "S3-UI-C: Initialize 后修复交互事件处于已绑定状态");
+                    AssetImportResult imported = importService.ImportPath(ModuleType.Model3D, RepairFixture("repair_unused_vertex.obj"));
+                    Check(imported != null && imported.Success && imported.Item != null &&
+                          controller.TrySelectAsset(imported.Item.Id),
+                        "S3-UI-C: 导入素材并选中后进入可操作状态");
+                    Check(choose.enabledSelf && vertexToggle.enabledSelf && uvToggle.enabledSelf && normalToggle.enabledSelf,
+                        "S3-UI-C: 选中 OBJ 后选择路径与规则控件可用");
 
+                    string wireOut = Path.Combine(Path.GetTempPath(), "asset-repair-wire-" + Guid.NewGuid().ToString("N") + ".obj");
+                    savePicker.Handler = _ => FilePickResult.Success(new[] { wireOut });
+                    Check(controller.SimulateRepairButtonForTesting("choose") && savePicker.CallCount == 1 &&
+                          root.Q<Label>("repair-output-path").text.Contains(Path.GetFileName(wireOut)),
+                        "S3-UI-C: 初始化后触发选择路径操作应执行交互并更新输出路径显示");
+                    Check(!controller.SimulateRepairButtonForTesting("unknown") && savePicker.CallCount == 1,
+                        "S3-UI-C: 未知操作名不执行任何逻辑");
+                    Check(controller.TrySelectAsset(imported.Item.Id),
+                        "S3-UI-C: 重新选中同一素材应保持幂等");
+
+                    controller.Initialize();
+                    Check(controller.IsRepairUiBound &&
+                          controller.SimulateRepairButtonForTesting("choose") && savePicker.CallCount == 2,
+                        "S3-UI-C: 重复 Initialize 不重复绑定，一次操作只触发一次交互");
+
+                    int callsBeforeDispose = savePicker.CallCount;
                     controller.Dispose();
                     controller.Dispose();
-                    Check(CountClickableHandlers(choose) == 0 &&
-                          CountClickableHandlers(preview) == 0 &&
-                          CountClickableHandlers(execute) == 0,
-                        "S3-UI-C: Dispose 后修复按钮点击处理器全部退订且重复 Dispose 安全");
+                    Check(!controller.IsRepairUiBound &&
+                          !controller.SimulateRepairButtonForTesting("choose") &&
+                          !controller.SimulateRepairButtonForTesting("preview") &&
+                          !controller.SimulateRepairButtonForTesting("execute") &&
+                          !controller.SimulateRepairRuleToggleForTesting(UnusedVertexRepairRule.RuleIdValue, false) &&
+                          !controller.TrySelectAsset(imported.Item.Id) &&
+                          savePicker.CallCount == callsBeforeDispose &&
+                          root.Q<Label>("repair-status").text != "预览就绪：可执行修复",
+                        "S3-UI-C: Dispose 后重复 Dispose 安全，修复交互不再可触发（按钮/规则/选中均拒绝）");
                     controller = null;
                 }
                 finally
@@ -7807,6 +8168,8 @@ namespace AssetRepairTool.EditorTools
                     {
                         controller.Dispose();
                     }
+
+                    importService.Clear(ModuleType.Model3D);
                 }
             }
         }

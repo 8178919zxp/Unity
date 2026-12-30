@@ -57,11 +57,21 @@ namespace AssetRepairTool.Modules
 
         public bool HasPendingExecution => _hasPendingExecution;
 
-        /// <summary>切换选中素材（null 表示清空选中）：重置输出路径、预览、结果与执行状态。</summary>
+        /// <summary>
+        /// 切换选中素材（null 表示清空选中）：重置输出路径、预览、结果与执行状态。
+        /// 幂等约定：同一素材（相同 Id 且同一 FileSnapshot 引用）重复选中不重置任何修复状态，
+        /// 也不取消同一素材的排队执行；不同素材或同一 Id 的新快照按切换处理并重置。
+        /// </summary>
         public void SelectAsset(AssetItem item)
         {
+            bool sameSelection = IsSameAssetSelection(_currentItem, item);
             _currentItem = item;
             _presenter.SetSelection(item);
+            if (sameSelection)
+            {
+                return;
+            }
+
             if (_hasPendingExecution)
             {
                 // 排队执行期间切换素材：标记取消，CompleteExecute 将不再调用服务写入。
@@ -70,6 +80,18 @@ namespace AssetRepairTool.Modules
                 _pendingOutputPath = string.Empty;
                 _pendingRuleIds = Array.Empty<string>();
             }
+        }
+
+        /// <summary>判断两次选中是否代表同一素材状态（相同 Id 且同一 FileSnapshot 引用）。</summary>
+        public static bool IsSameAssetSelection(AssetItem first, AssetItem second)
+        {
+            if (first == null || second == null)
+            {
+                return false;
+            }
+
+            return string.Equals(first.Id ?? string.Empty, second.Id ?? string.Empty, StringComparison.Ordinal) &&
+                   ReferenceEquals(first.FileSnapshot, second.FileSnapshot);
         }
 
         /// <summary>勾选/取消一条修复规则；状态变化时使旧预览失效。</summary>

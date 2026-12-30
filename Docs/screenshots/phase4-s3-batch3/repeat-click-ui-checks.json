@@ -1,0 +1,90 @@
+[
+  {
+    "ok": true,
+    "message": "独立程序启动并创建主窗口：'素材修复工具'"
+  },
+  {
+    "ok": true,
+    "message": "客户区为 1600x900：实际 (1600, 900)"
+  },
+  {
+    "ok": true,
+    "message": "原生对话框已打开：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "对话框控件定位成功：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "滚动到修复卡片视图成功：检测按钮位置 (1517, 61)"
+  },
+  {
+    "ok": true,
+    "message": "修复区操作前可定位检测按钮（choose）"
+  },
+  {
+    "ok": true,
+    "message": "原生保存对话框已打开"
+  },
+  {
+    "ok": true,
+    "message": "保存对话框控件（文件名编辑框/保存/取消）定位成功"
+  },
+  {
+    "ok": true,
+    "message": "修复区操作前可定位检测按钮（preview）"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：repeat_01_preview_ready.png"
+  },
+  {
+    "ok": true,
+    "message": "repeat: 预览就绪且执行按钮可用（蓝色像素=869）"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：repeat_02_after_same_row_click_top.png"
+  },
+  {
+    "ok": true,
+    "message": "滚动到修复卡片视图成功：检测按钮位置 (1517, 61)"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：repeat_03_after_same_row_click_repair.png"
+  },
+  {
+    "ok": true,
+    "message": "repeat: 重复点击同一素材行后保留有效预览与可用执行按钮（蓝色像素=869）"
+  },
+  {
+    "ok": true,
+    "message": "滚动到修复卡片视图成功：检测按钮位置 (1517, 61)"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：repeat_04_after_modify_same_row.png"
+  },
+  {
+    "ok": true,
+    "message": "repeat: 源文件被修改后重复点击同一素材行使旧预览失效（蓝色像素=0）"
+  },
+  {
+    "ok": true,
+    "message": "修复区操作前可定位检测按钮（execute）"
+  },
+  {
+    "ok": true,
+    "message": "repeat: 旧预览失效后点击执行不生成输出文件"
+  },
+  {
+    "ok": true,
+    "message": "repeat: 流程结束时程序仍在运行"
+  },
+  {
+    "ok": true,
+    "message": "Player 日志无异常（repeat-click-1600x900，命中 0 行）"
+  }
+]

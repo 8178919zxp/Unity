@@ -238,6 +238,28 @@ namespace AssetRepairTool.Modules
         {
         }
 
+        /// <summary>
+        /// 以编程方式选中当前列表中指定 ID 的素材（与点击列表行经过同一 SelectItem → OnSelectedItemChanged 路径）。
+        /// 找不到对应素材或页面已释放时返回 false 且不改变当前选中。
+        /// </summary>
+        public bool TrySelectAsset(string assetId)
+        {
+            if (_disposed || string.IsNullOrEmpty(assetId))
+            {
+                return false;
+            }
+
+            IReadOnlyList<AssetItem> items = ImportService.GetItems(ModuleType);
+            AssetItem item = FindById(items, assetId);
+            if (item == null)
+            {
+                return false;
+            }
+
+            SelectItem(item);
+            return true;
+        }
+
         protected void SelectItem(AssetItem item)
         {
             SelectedItem = item;
