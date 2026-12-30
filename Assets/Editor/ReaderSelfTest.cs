@@ -88,6 +88,8 @@ namespace AssetRepairTool.EditorTools
                 TestObjModelCodec();
                 TestObjModelCodecWrite();
                 TestObjSemanticInspect();
+                TestModelInspectionService();
+                TestModelInspectionPresenter();
 
                 Check(changedModules.Contains(ModuleType.Model3D), "Model3D 列表变更事件应被触发");
                 Check(changedModules.Contains(ModuleType.Audio), "Audio 列表变更事件应被触发");
@@ -2614,6 +2616,770 @@ namespace AssetRepairTool.EditorTools
                     Debug.LogWarning("[ReaderSelfTest] S2 检测临时目录清理失败：" + ex.Message);
                 }
             }
+        }
+
+        private static void TestModelInspectionService()
+        {
+            var registry = new ModelCodecRegistry();
+            registry.Register(new ObjModelCodec());
+            var recheck = new AssetFileRecheckService();
+            var logging = new LoggingService();
+            string tempDir = Path.Combine(Path.GetTempPath(), "asset-repair-s2-ui-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string cleanPath = CopyFixture("inspect_clean.obj", tempDir, "clean.obj");
+                string warnPath = CopyFixture("inspect_missing_attributes.obj", tempDir, "warn.obj");
+                string infoPath = CopyFixture("inspect_unused_data.obj", tempDir, "info.obj");
+                string errorPath = CopyFixture("obj_invalid_index_out_of_range.obj", tempDir, "error.obj");
+                string mixedPath = Path.Combine(tempDir, "mixed.obj");
+                File.WriteAllText(mixedPath,
+                    "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\no Empty\n",
+                    new UTF8Encoding(false));
+                string missingPath = CopyFixture("inspect_clean.obj", tempDir, "missing.obj");
+                string modifiedPath = CopyFixture("inspect_clean.obj", tempDir, "modified.obj");
+                string lockedPath = CopyFixture("inspect_clean.obj", tempDir, "locked.obj");
+                string stalePath = CopyFixture("inspect_clean.obj", tempDir, "stale.obj");
+                string countPath = CopyFixture("inspect_clean.obj", tempDir, "count.obj");
+                string snapshotPath = CopyFixture("inspect_clean.obj", tempDir, "snapshot.obj");
+
+                using (var importService = new AssetImportService(
+                           logging,
+                           new StubFilePicker(_ => FilePickResult.Cancelled()),
+                           AssetInfoReaderRegistry.CreateDefault()))
+                {
+                    var gate = new AssetTaskGate(logging, recheck);
+                    var store = new ModelInspectionReportStore();
+                    var service = new ModelInspectionService(logging, gate, recheck, registry, store);
+
+                    AssetItem cleanItem = ImportModelForInspection(importService, cleanPath);
+                    AssetItem warnItem = ImportModelForInspection(importService, warnPath);
+                    AssetItem infoItem = ImportModelForInspection(importService, infoPath);
+                    AssetItem errorItem = ImportModelForInspection(importService, errorPath);
+                    AssetItem mixedItem = ImportModelForInspection(importService, mixedPath);
+                    AssetItem missingItem = ImportModelForInspection(importService, missingPath);
+                    AssetItem modifiedItem = ImportModelForInspection(importService, modifiedPath);
+                    AssetItem lockedItem = ImportModelForInspection(importService, lockedPath);
+                    AssetItem staleItem = ImportModelForInspection(importService, stalePath);
+                    AssetItem countItem = ImportModelForInspection(importService, countPath);
+                    AssetItem snapshotItem = ImportModelForInspection(importService, snapshotPath);
+                    AssetItem fbxItem = ImportModelForInspection(importService, Fixture("model_sample.fbx"));
+
+                    // ---------- 检测操作：正常 OBJ ----------
+                    int logStart = logging.Entries.Count;
+                    ModelInspectionEntry cleanEntry = service.Inspect(cleanItem);
+                    Check(cleanEntry != null && cleanEntry.State == ModelInspectionState.Clean &&
+                          cleanEntry.Report != null && cleanEntry.Report.InspectionSupported &&
+                          cleanEntry.Report.ErrorCode == ModelErrorCode.None &&
+                          cleanEntry.Report.ErrorCount == 0 && cleanEntry.Report.WarningCount == 0 &&
+                          cleanEntry.Report.InfoCount == 1 &&
+                          cleanEntry.AssetId == cleanItem.Id &&
+                          cleanEntry.Snapshot != null && ReferenceEquals(cleanEntry.Snapshot, cleanItem.FileSnapshot),
+                        "S2-UI: 正常 OBJ 检测应通过（0 Error/0 Warning/1 Info），并绑定素材 ID 与检测时文件快照");
+                    Check(ReferenceEquals(store.Get(cleanItem.Id), cleanEntry) && store.Count == 1,
+                        "S2-UI: 检测记录应按 AssetItem.Id 写入报告存储");
+                    Check(HasLog(logging, logStart, LogResult.Success, "检测通过") &&
+                          HasLog(logging, logStart, LogResult.Success, "clean.obj"),
+                        "S2-UI: 检测通过应写入成功日志（含文件名与“检测通过”）");
+
+                    // ---------- 检测操作：Warning OBJ ----------
+                    logStart = logging.Entries.Count;
+                    ModelInspectionEntry warnEntry = service.Inspect(warnItem);
+                    Check(warnEntry != null && warnEntry.State == ModelInspectionState.HasWarnings &&
+                          warnEntry.Report != null && warnEntry.Report.ErrorCount == 0 &&
+                          warnEntry.Report.WarningCount == 2 && warnEntry.Report.InfoCount == 0 &&
+                          HasIssue(warnEntry.Report, "missing_normals", ModelIssueSeverity.Warning, "网格 #0"),
+                        "S2-UI: 缺少 vn/vt 的 OBJ 应判定存在警告（0 Error / 2 Warning）");
+                    Check(HasLog(logging, logStart, LogResult.Warning, "存在警告"),
+                        "S2-UI: 存在警告应写入提示级别日志");
+
+                    // ---------- 检测操作：只有 Info 的 OBJ ----------
+                    ModelInspectionEntry infoEntry = service.Inspect(infoItem);
+                    Check(infoEntry != null && infoEntry.State == ModelInspectionState.Clean &&
+                          infoEntry.Report != null && infoEntry.Report.ErrorCount == 0 &&
+                          infoEntry.Report.WarningCount == 0 && infoEntry.Report.InfoCount == 5 &&
+                          infoEntry.Report.IsClean,
+                        "S2-UI: 仅有 Info 的 OBJ 应判定检测通过（Info 不影响通过）");
+
+                    // ---------- 检测操作：存在 Error 的 OBJ ----------
+                    int moduleCountBefore = importService.GetCount(ModuleType.Model3D);
+                    logStart = logging.Entries.Count;
+                    ModelInspectionEntry errorEntry = service.Inspect(errorItem);
+                    Check(errorEntry != null && errorEntry.State == ModelInspectionState.ModelErrors &&
+                          errorEntry.Report != null && errorEntry.Report.ErrorCount == 1 &&
+                          errorEntry.Report.WarningCount == 0 &&
+                          HasIssue(errorEntry.Report, "invalid_index", ModelIssueSeverity.Error, "line 4"),
+                        "S2-UI: 非法索引 OBJ 应判定模型存在错误并保留具体问题代码与行号");
+                    Check(HasLog(logging, logStart, LogResult.Error, "发现模型错误"),
+                        "S2-UI: 模型存在错误应写入失败级别日志");
+                    Check(importService.GetCount(ModuleType.Model3D) == moduleCountBefore &&
+                          importService.ContainsPath(ModuleType.Model3D, errorItem.FullPath) &&
+                          importService.GetCount(ModuleType.Model3D) > 0,
+                        "S2-UI: 检测发现模型错误不得破坏已有素材列表记录");
+
+                    // ---------- 检测操作：Warning + Info 混合 ----------
+                    ModelInspectionEntry mixedEntry = service.Inspect(mixedItem);
+                    Check(mixedEntry != null && mixedEntry.State == ModelInspectionState.HasWarnings &&
+                          mixedEntry.Report != null && mixedEntry.Report.ErrorCount == 0 &&
+                          mixedEntry.Report.WarningCount == 2 && mixedEntry.Report.InfoCount >= 1,
+                        "S2-UI: 同时存在 Warning 与 Info 时应判定存在警告且两类计数均正确");
+
+                    // ---------- 检测操作：非 OBJ 格式 ----------
+                    logStart = logging.Entries.Count;
+                    ModelInspectionEntry fbxEntry = service.Inspect(fbxItem);
+                    Check(fbxEntry != null && fbxEntry.State == ModelInspectionState.UnsupportedFormat &&
+                          fbxEntry.Report == null && fbxEntry.AssetId == fbxItem.Id &&
+                          fbxEntry.Message.Contains("暂不支持") && fbxEntry.Message.Contains("OBJ"),
+                        "S2-UI: 非 OBJ 格式应明确提示暂不支持语义检测，且不生成模型问题报告");
+                    Check(HasLog(logging, logStart, LogResult.Warning, "未执行") &&
+                          HasLog(logging, logStart, LogResult.Warning, "暂不支持"),
+                        "S2-UI: 非 OBJ 格式检测应写入“未执行/暂不支持”日志且不作为模型错误");
+
+                    // ---------- 检测操作：未选择素材 ----------
+                    int storeCountBefore = store.Count;
+                    logStart = logging.Entries.Count;
+                    ModelInspectionEntry noneEntry = service.Inspect(null);
+                    Check(noneEntry == null && store.Count == storeCountBefore &&
+                          HasLog(logging, logStart, LogResult.Warning, "未选择素材"),
+                        "S2-UI: 未选择素材时检测不应执行、不改变报告存储并写入阻止日志");
+
+                    // ---------- 检测操作：文件不存在 ----------
+                    ModelInspectionEntry missingBefore = service.Inspect(missingItem);
+                    Check(missingBefore != null && missingBefore.State == ModelInspectionState.Clean,
+                        "S2-UI: 文件删除前检测应通过（用于验证删除后旧报告被替换）");
+                    File.Delete(missingPath);
+                    logStart = logging.Entries.Count;
+                    ModelInspectionEntry missingAfter = service.Inspect(missingItem);
+                    Check(missingAfter != null && !ReferenceEquals(missingBefore, missingAfter) &&
+                          missingAfter.State == ModelInspectionState.FileCheckFailed &&
+                          missingAfter.Report == null && missingAfter.AssetId == missingItem.Id &&
+                          missingAfter.Message.Contains("不存在") &&
+                          ReferenceEquals(store.Get(missingItem.Id), missingAfter),
+                        "S2-UI: 文件不存在时检测应归为文件状态复检失败，并替换旧报告不保留旧结果");
+                    Check(HasLog(logging, logStart, LogResult.Error, "已阻止") &&
+                          HasLog(logging, logStart, LogResult.Error, "missing.obj"),
+                        "S2-UI: 文件不存在时门禁应写入阻止日志");
+                    var presenter = new ModelInspectionPresenter();
+                    presenter.SetSelection(store.Get(missingItem.Id), missingItem.FileName);
+                    Check(presenter.State == ModelInspectionState.FileCheckFailed && !presenter.HasReport &&
+                          presenter.ErrorCount == 0 && presenter.TotalIssueCount == 0 && !presenter.HasIssues &&
+                          presenter.ConclusionText != "检测通过" && presenter.EmptyStateText.Contains("不存在"),
+                        "S2-UI: 复检失败时界面不得显示旧问题或“检测通过”，应显示失败原因");
+
+                    // ---------- 检测操作：文件被修改 ----------
+                    ModelInspectionEntry modifiedBefore = service.Inspect(modifiedItem);
+                    Check(modifiedBefore != null && modifiedBefore.State == ModelInspectionState.Clean,
+                        "S2-UI: 文件修改前检测应通过");
+                    File.AppendAllText(modifiedPath, "v 9 9 9\n", new UTF8Encoding(false));
+                    logStart = logging.Entries.Count;
+                    ModelInspectionEntry modifiedAfter = service.Inspect(modifiedItem);
+                    Check(modifiedAfter != null && modifiedAfter.State == ModelInspectionState.FileCheckFailed &&
+                          modifiedAfter.Report == null && modifiedAfter.Message.Contains("已变化") &&
+                          ReferenceEquals(store.Get(modifiedItem.Id), modifiedAfter),
+                        "S2-UI: 文件被修改后检测应复检失败并替换旧报告");
+                    Check(HasLog(logging, logStart, LogResult.Error, "已阻止"),
+                        "S2-UI: 文件被修改后检测应被门禁阻止并写日志");
+
+                    // ---------- 检测操作：文件不可读取 ----------
+                    logStart = logging.Entries.Count;
+                    ModelInspectionEntry lockedEntry;
+                    using (var hold = new FileStream(lockedPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                    {
+                        lockedEntry = service.Inspect(lockedItem);
+                    }
+
+                    Check(lockedEntry != null && lockedEntry.State == ModelInspectionState.FileCheckFailed &&
+                          lockedEntry.Report == null && lockedEntry.Message.Contains("无法读取"),
+                        "S2-UI: 文件被占用不可读时检测应归为文件状态复检失败并保留原因");
+                    Check(HasLog(logging, logStart, LogResult.Error, "已阻止"),
+                        "S2-UI: 文件不可读时门禁应写入阻止日志");
+
+                    // ---------- 检测操作：检测器执行异常 ----------
+                    var throwingCodec = new StubModelCodec(
+                        "obj",
+                        new[] { ".obj" },
+                        ModelCapabilities.Recognize | ModelCapabilities.Inspect);
+                    throwingCodec.InspectHandler = _ => throw new InvalidOperationException("boom-inspect");
+                    var throwingRegistry = new ModelCodecRegistry();
+                    throwingRegistry.Register(throwingCodec);
+                    var throwLogging = new LoggingService();
+                    var throwGate = new AssetTaskGate(throwLogging, recheck);
+                    var throwStore = new ModelInspectionReportStore();
+                    var throwService = new ModelInspectionService(throwLogging, throwGate, recheck, throwingRegistry, throwStore);
+                    ModelInspectionEntry throwEntry = throwService.Inspect(cleanItem);
+                    Check(throwEntry != null && throwEntry.State == ModelInspectionState.InspectionFailed &&
+                          throwEntry.Report == null && throwEntry.Message.Contains("检测器执行异常") &&
+                          throwEntry.Message.Contains("boom-inspect") &&
+                          ReferenceEquals(throwStore.Get(cleanItem.Id), throwEntry) &&
+                          HasLog(throwLogging, 0, LogResult.Error, "检测器执行异常"),
+                        "S2-UI: 检测器抛出异常时应归为检测器执行异常，不得伪装成模型错误");
+                    presenter.SetSelection(throwEntry, cleanItem.FileName);
+                    Check(presenter.State == ModelInspectionState.InspectionFailed && !presenter.HasReport &&
+                          presenter.ErrorCount == 0 && !presenter.HasIssues &&
+                          presenter.ConclusionText != "检测通过" && presenter.ConclusionText != "检测失败（模型存在错误）",
+                        "S2-UI: 检测器执行异常在界面中不得显示为检测通过或模型错误");
+
+                    // ---------- 检测操作：重复检测覆盖旧记录 ----------
+                    DateTime firstTime = new DateTime(2026, 12, 30, 10, 0, 0);
+                    DateTime secondTime = new DateTime(2026, 12, 30, 10, 5, 0);
+                    ModelInspectionEntry firstRun = service.Inspect(cleanItem, firstTime);
+                    int countAfterFirst = store.Count;
+                    ModelInspectionEntry secondRun = service.Inspect(cleanItem, secondTime);
+                    Check(!ReferenceEquals(firstRun, secondRun) &&
+                          !ReferenceEquals(firstRun.Report, secondRun.Report) &&
+                          secondRun.State == ModelInspectionState.Clean &&
+                          secondRun.InspectedAt == secondTime && firstRun.InspectedAt == firstTime &&
+                          ReferenceEquals(store.Get(cleanItem.Id), secondRun) && store.Count == countAfterFirst,
+                        "S2-UI: 同一素材重复检测应使用新报告替换旧记录且存储数量不变");
+
+                    // ---------- 切换模型：仅做文件状态复检，不重复执行完整检测 ----------
+                    var countingCodec = new StubModelCodec(
+                        "obj",
+                        new[] { ".obj" },
+                        ModelCapabilities.Recognize | ModelCapabilities.Read | ModelCapabilities.Inspect);
+                    var realCodec = new ObjModelCodec();
+                    int inspectCalls = 0;
+                    countingCodec.InspectHandler = path =>
+                    {
+                        inspectCalls++;
+                        return realCodec.Inspect(path);
+                    };
+                    var countingRegistry = new ModelCodecRegistry();
+                    countingRegistry.Register(countingCodec);
+                    var countingLogging = new LoggingService();
+                    var countingRecheck = new AssetFileRecheckService();
+                    var countingGate = new AssetTaskGate(countingLogging, countingRecheck);
+                    var countingStore = new ModelInspectionReportStore();
+                    var countingService = new ModelInspectionService(countingLogging, countingGate, countingRecheck, countingRegistry, countingStore);
+
+                    ModelInspectionEntry countRun = countingService.Inspect(countItem);
+                    Check(countRun != null && countRun.State == ModelInspectionState.Clean && inspectCalls == 1,
+                        "S2-UI: 计数用编解码器首次检测应执行一次 Inspect");
+                    ModelInspectionEntry revalidated = countingService.RevalidateSelection(countItem);
+                    ModelInspectionEntry revalidatedAgain = countingService.RevalidateSelection(countItem);
+                    Check(ReferenceEquals(revalidated, countRun) && ReferenceEquals(revalidatedAgain, countRun) &&
+                          inspectCalls == 1 && countRun.State == ModelInspectionState.Clean,
+                        "S2-UI: 选中已有报告的模型只做文件状态复检，不重复执行完整 OBJ 检测");
+                    var switchPresenter = new ModelInspectionPresenter();
+                    switchPresenter.SetSelection(countingStore.Get(countItem.Id), countItem.FileName);
+                    Check(inspectCalls == 1 && switchPresenter.State == ModelInspectionState.Clean,
+                        "S2-UI: 切换展示已有报告不触发重新检测");
+
+                    // ---------- 文件变化后旧报告失效（只复检，不重新检测） ----------
+                    ModelInspectionEntry staleBefore = countingService.Inspect(staleItem);
+                    int callsAfterStaleInspect = inspectCalls;
+                    Check(staleBefore != null && staleBefore.State == ModelInspectionState.Clean,
+                        "S2-UI: 失效测试文件检测前应通过");
+                    string cleanText = File.ReadAllText(stalePath, Encoding.UTF8);
+                    string mutatedText = cleanText.Replace("v 0 0 0", "v 0 0 1");
+                    Check(mutatedText.Length == cleanText.Length && mutatedText != cleanText,
+                        "S2-UI: 失效测试应生成同大小但内容不同的 OBJ 文件");
+                    File.WriteAllText(stalePath, mutatedText, new UTF8Encoding(false));
+                    ModelInspectionEntry staleEntry = countingService.RevalidateSelection(staleItem);
+                    Check(staleEntry != null && staleEntry.State == ModelInspectionState.Stale &&
+                          staleEntry.Report == null && ReferenceEquals(staleEntry.Snapshot, staleBefore.Snapshot) &&
+                          staleEntry.AssetId == staleItem.Id && staleEntry.InspectedAt == staleBefore.InspectedAt &&
+                          staleEntry.Message.Contains("已失效") &&
+                          inspectCalls == callsAfterStaleInspect &&
+                          ReferenceEquals(countingStore.Get(staleItem.Id), staleEntry),
+                        "S2-UI: 文件状态变化后旧报告应失效（Stale、移除旧报告、保留绑定与检测时间），且不重复执行完整检测");
+                    switchPresenter.SetSelection(staleEntry, staleItem.FileName);
+                    Check(switchPresenter.State == ModelInspectionState.Stale && !switchPresenter.HasReport &&
+                          switchPresenter.ErrorCount == 0 && switchPresenter.WarningCount == 0 &&
+                          switchPresenter.InfoCount == 0 && !switchPresenter.HasIssues &&
+                          switchPresenter.ConclusionText == "报告已失效" &&
+                          switchPresenter.EmptyStateText.Contains("已失效") &&
+                          switchPresenter.DetailMessageText.Contains("请选择"),
+                        "S2-UI: 旧报告失效后界面不得继续显示为有效报告或检测通过");
+                    ModelInspectionEntry staleReinspect = countingService.Inspect(staleItem);
+                    Check(staleReinspect != null && staleReinspect.State == ModelInspectionState.FileCheckFailed &&
+                          staleReinspect.Report == null && staleReinspect.Message.Contains("已变化") &&
+                          inspectCalls == callsAfterStaleInspect &&
+                          ReferenceEquals(countingStore.Get(staleItem.Id), staleReinspect),
+                        "S2-UI: 文件已变化后旧报告失效，用户再次检测仍应被门禁阻止（不执行检测）并用复检失败记录替换失效记录");
+                    importService.Remove(ModuleType.Model3D, staleItem.Id);
+                    AssetItem staleReimported = ImportModelForInspection(importService, stalePath);
+                    ModelInspectionEntry staleReimportRun = countingService.Inspect(staleReimported);
+                    Check(staleReimported.Id != staleItem.Id && staleReimportRun != null &&
+                          staleReimportRun.State == ModelInspectionState.Clean &&
+                          staleReimportRun.AssetId == staleReimported.Id &&
+                          inspectCalls == callsAfterStaleInspect + 1 &&
+                          ReferenceEquals(countingStore.Get(staleReimported.Id), staleReimportRun) &&
+                          countingStore.Contains(staleItem.Id) && countingStore.Count == 3,
+                        "S2-UI: 文件变化后重新导入生成新快照与素材 ID，主动检测应执行完整检测并生成新报告");
+
+                    // ---------- 报告绑定：同一 ID 但文件快照不同 / 同名不同 ID ----------
+                    ModelInspectionEntry snapshotRun = service.Inspect(snapshotItem);
+                    AssetFileSnapshot originalSnapshot = snapshotItem.FileSnapshot;
+                    Check(snapshotRun != null && snapshotRun.State == ModelInspectionState.Clean &&
+                          ReferenceEquals(snapshotRun.Snapshot, originalSnapshot),
+                        "S2-UI: 报告应保存检测时的文件快照对象引用");
+                    var clonedSnapshot = new AssetFileSnapshot(
+                        originalSnapshot.FullPath,
+                        originalSnapshot.FileName,
+                        originalSnapshot.Extension,
+                        originalSnapshot.FileSize,
+                        originalSnapshot.LastWriteTimeUtc,
+                        originalSnapshot.ContentSha256);
+                    var sameIdDifferentSnapshotItem = new AssetItem(
+                        ModuleType.Model3D,
+                        snapshotItem.FileName,
+                        snapshotItem.FullPath,
+                        snapshotItem.Extension,
+                        snapshotItem.FileSize,
+                        snapshotItem.Status,
+                        snapshotItem.Info,
+                        snapshotItem.ImportedAt,
+                        snapshotItem.Id,
+                        null,
+                        clonedSnapshot);
+                    ModelInspectionEntry snapshotInvalid = service.RevalidateSelection(sameIdDifferentSnapshotItem);
+                    Check(snapshotInvalid != null && snapshotInvalid.State == ModelInspectionState.Stale &&
+                          snapshotInvalid.Report == null && snapshotInvalid.Message.Contains("快照") &&
+                          ReferenceEquals(store.Get(snapshotItem.Id), snapshotInvalid),
+                        "S2-UI: 同一素材 ID 但文件快照对象不一致时旧报告应失效（不能只按 ID/路径判断有效性）");
+                    Check(store.Get("another-asset-id") == null && service.RevalidateSelection(null) == null,
+                        "S2-UI: 同名/同路径但不同素材 ID 不应命中已有检测记录");
+                    ModelInspectionEntry snapshotRecovered = service.Inspect(snapshotItem);
+                    Check(snapshotRecovered != null && snapshotRecovered.State == ModelInspectionState.Clean &&
+                          ReferenceEquals(store.Get(snapshotItem.Id), snapshotRecovered),
+                        "S2-UI: 快照不一致导致失效后重新检测应使用新报告替换");
+
+                    // ---------- 切换不同模型展示 ----------
+                    presenter.SetSelection(store.Get(cleanItem.Id), cleanItem.FileName);
+                    bool cleanShown = presenter.ModelName == "clean.obj" && presenter.State == ModelInspectionState.Clean &&
+                                      presenter.ErrorCount == 0 && presenter.WarningCount == 0 &&
+                                      presenter.InfoCount == 1 && presenter.FilteredIssueCount == 1 &&
+                                      presenter.ConclusionText == "检测通过";
+                    presenter.SetSelection(store.Get(warnItem.Id), warnItem.FileName);
+                    bool warnShown = presenter.ModelName == "warn.obj" && presenter.State == ModelInspectionState.HasWarnings &&
+                                     presenter.ErrorCount == 0 && presenter.WarningCount == 2 &&
+                                     presenter.InfoCount == 0 && presenter.FilteredIssueCount == 2 &&
+                                     presenter.ConclusionText == "存在警告";
+                    presenter.SetSelection(store.Get(errorItem.Id), errorItem.FileName);
+                    bool errorShown = presenter.ModelName == "error.obj" && presenter.State == ModelInspectionState.ModelErrors &&
+                                      presenter.ErrorCount == 1 && presenter.TotalIssueCount == 1 &&
+                                      presenter.ConclusionText == "检测失败（模型存在错误）";
+                    Check(cleanShown && warnShown && errorShown,
+                        "S2-UI: 切换不同模型应按各自 AssetItem.Id 展示对应报告、计数与结论，不串数据");
+                    presenter.SetSelection(null, "uninspected.obj");
+                    Check(presenter.HasSelection && !presenter.HasEntry && presenter.State == null &&
+                          presenter.StatusText == "尚未检测" && presenter.ConclusionText == "尚未检测" &&
+                          presenter.ErrorCount == 0 && presenter.WarningCount == 0 && presenter.InfoCount == 0 &&
+                          presenter.TotalIssueCount == 0 && !presenter.HasIssues &&
+                          presenter.EmptyStateText.Contains("尚未检测"),
+                        "S2-UI: 未检测模型应显示“尚未检测”而非检测通过");
+                    presenter.SetNoSelection();
+                    Check(!presenter.HasSelection && presenter.ModelName == "未选择模型" &&
+                          presenter.StatusText == "尚未检测" && presenter.ConclusionText == "尚未检测" &&
+                          presenter.TotalIssueCount == 0 && !presenter.HasIssues &&
+                          presenter.EmptyStateText.Contains("选择"),
+                        "S2-UI: 没有选中模型时应显示合理空状态且不残留上一个模型的数据");
+
+                    // ---------- 生命周期：删除当前模型 ----------
+                    int storeBeforeDelete = store.Count;
+                    AssetItem removed = importService.Remove(ModuleType.Model3D, warnItem.Id);
+                    int prunedAfterDelete = service.Prune(importService.GetItems(ModuleType.Model3D));
+                    Check(removed != null && prunedAfterDelete == 1 &&
+                          !store.Contains(warnItem.Id) && store.Get(warnItem.Id) == null &&
+                          store.Count == storeBeforeDelete - 1 && store.Contains(cleanItem.Id),
+                        "S2-UI: 删除当前模型后应清理其检测记录并保留其他素材的记录");
+                    presenter.SetNoSelection();
+                    Check(!presenter.HasSelection && presenter.ConclusionText == "尚未检测" &&
+                          presenter.ModelName == "未选择模型" && !presenter.HasIssues &&
+                          presenter.TotalIssueCount == 0,
+                        "S2-UI: 删除当前模型后不能继续展示已删除素材的报告");
+
+                    // ---------- 生命周期：清空模型列表 ----------
+                    int clearedCount = importService.Clear(ModuleType.Model3D);
+                    int prunedAfterClear = service.Prune(importService.GetItems(ModuleType.Model3D));
+                    Check(clearedCount > 0 && importService.GetCount(ModuleType.Model3D) == 0 &&
+                          store.Count == 0 && prunedAfterClear > 0,
+                        "S2-UI: 清空模型列表后所有检测记录应被清理");
+
+                    // ---------- 生命周期：重新导入相同路径 ----------
+                    AssetItem reimported = ImportModelForInspection(importService, cleanPath);
+                    Check(reimported != null && reimported.Id != cleanItem.Id &&
+                          !store.Contains(reimported.Id) && service.RevalidateSelection(reimported) == null,
+                        "S2-UI: 同一路径重新导入生成新素材 ID，旧记录不命中，新素材应为尚未检测");
+                    presenter.SetSelection(null, reimported.FileName);
+                    Check(presenter.HasSelection && presenter.StatusText == "尚未检测" &&
+                          presenter.ConclusionText == "尚未检测" && presenter.ErrorCount == 0 &&
+                          presenter.TotalIssueCount == 0 && !presenter.HasIssues,
+                        "S2-UI: 重新导入的模型在检测前应显示尚未检测（不继承旧报告）");
+                    ModelInspectionEntry reimportEntry = service.Inspect(reimported);
+                    Check(reimportEntry != null && reimportEntry.State == ModelInspectionState.Clean &&
+                          reimportEntry.AssetId == reimported.Id &&
+                          ReferenceEquals(store.Get(reimported.Id), reimportEntry) &&
+                          store.Count == 1,
+                        "S2-UI: 重新导入后主动检测应针对新素材 ID 生成新报告");
+                }
+            }
+            finally
+            {
+                try
+                {
+                    Directory.Delete(tempDir, true);
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning("[ReaderSelfTest] S2-UI 临时目录清理失败：" + ex.Message);
+                }
+            }
+        }
+
+        private static void TestModelInspectionPresenter()
+        {
+            var capabilities = ModelCapabilities.Recognize | ModelCapabilities.Read | ModelCapabilities.Inspect;
+            DateTime inspectedAt = new DateTime(2026, 12, 30, 11, 0, 0);
+
+            ModelInspectionEntry warningEntry = NewPresenterEntry(
+                "warn-entry",
+                "warn.obj",
+                ModelInspectionState.HasWarnings,
+                ModelInspectionReport.Create(
+                    "obj",
+                    @"C:\test\warn.obj",
+                    capabilities,
+                    new[]
+                    {
+                        new ModelInspectionIssue(ModelIssueSeverity.Warning, "missing_normals", "警告 A 的完整说明", "网格 #0"),
+                        new ModelInspectionIssue(ModelIssueSeverity.Warning, "missing_texcoords", "警告 B 的完整说明", "网格 #0"),
+                        new ModelInspectionIssue(ModelIssueSeverity.Info, "unused_vertex", "提示 A 的完整说明", "顶点 #3"),
+                        new ModelInspectionIssue(ModelIssueSeverity.Info, "unused_material", "提示 B 的完整说明", "材质 #0「mat」")
+                    },
+                    "警告模型汇总"),
+                inspectedAt);
+
+            ModelInspectionIssue[] sixIssues =
+            {
+                new ModelInspectionIssue(ModelIssueSeverity.Error, "err_a", "错误 A 的完整说明", "line 1"),
+                new ModelInspectionIssue(ModelIssueSeverity.Error, "err_b", "错误 B 的完整说明", "面 #3"),
+                new ModelInspectionIssue(ModelIssueSeverity.Warning, "warn_a", "警告 A 的完整说明", "网格 #0"),
+                new ModelInspectionIssue(ModelIssueSeverity.Warning, "warn_b", "警告 B 的完整说明", "顶点 #2"),
+                new ModelInspectionIssue(ModelIssueSeverity.Info, "info_a", "提示 A 的完整说明", ""),
+                new ModelInspectionIssue(ModelIssueSeverity.Info, "info_b", "提示 B 的完整说明", "节点 #1「Root」")
+            };
+            ModelInspectionEntry errorEntry = NewPresenterEntry(
+                "error-entry",
+                "error.obj",
+                ModelInspectionState.ModelErrors,
+                ModelInspectionReport.Create("obj", @"C:\test\error.obj", capabilities, sixIssues, "混合问题汇总"),
+                inspectedAt);
+
+            ModelInspectionEntry infoOnlyEntry = NewPresenterEntry(
+                "info-only",
+                "info_only.obj",
+                ModelInspectionState.Clean,
+                ModelInspectionReport.Create(
+                    "obj",
+                    @"C:\test\info_only.obj",
+                    capabilities,
+                    new[]
+                    {
+                        new ModelInspectionIssue(ModelIssueSeverity.Info, "unused_vertex", "提示 A 的完整说明", "顶点 #3"),
+                        new ModelInspectionIssue(ModelIssueSeverity.Info, "unused_material", "提示 B 的完整说明", "材质 #0「mat」")
+                    },
+                    "仅提示汇总"),
+                inspectedAt);
+
+            ModelInspectionEntry emptyReportEntry = NewPresenterEntry(
+                "empty-clean",
+                "empty_clean.obj",
+                ModelInspectionState.Clean,
+                ModelInspectionReport.Create("obj", @"C:\test\empty_clean.obj", capabilities, null, "无问题汇总"),
+                inspectedAt);
+
+            var presenter = new ModelInspectionPresenter();
+            presenter.SetNoSelection();
+            Check(!presenter.HasSelection && presenter.ModelName == "未选择模型" &&
+                  presenter.StatusText == "尚未检测" && presenter.ConclusionText == "尚未检测" &&
+                  presenter.ErrorCount == 0 && presenter.WarningCount == 0 && presenter.InfoCount == 0 &&
+                  presenter.TotalIssueCount == 0 && presenter.FilteredIssueCount == 0 && !presenter.HasIssues &&
+                  presenter.EmptyStateText.Contains("选择") && presenter.FilterCountText.Contains("0 条") &&
+                  presenter.DetailSeverityText == "—" && presenter.DetailCodeText == "—" &&
+                  presenter.DetailLocationText == "—" && presenter.DetailMessageText.Contains("请选择"),
+                "S2-UI: Presenter 未选择模型时应显示空状态、0 计数且详情区为占位提示");
+
+            // ---------- 计数与三类筛选 ----------
+            presenter.SetSelection(errorEntry, errorEntry.FileName);
+            string modelErrorConclusion = presenter.ConclusionText;
+            Check(presenter.HasReport && presenter.ErrorCount == 2 && presenter.WarningCount == 2 &&
+                  presenter.InfoCount == 2 && presenter.TotalIssueCount == 6 &&
+                  presenter.Filter == ModelIssueFilter.All && presenter.FilteredIssueCount == 6 &&
+                  presenter.HasIssues && presenter.EmptyStateText == "" &&
+                  presenter.StatusText == "检测失败：模型存在错误" &&
+                  presenter.ConclusionText == "检测失败（模型存在错误）",
+                "S2-UI: Presenter 应正确映射 Error/Warning/Info 计数与模型错误结论");
+
+            presenter.SetFilter(ModelIssueFilter.Error);
+            bool errorFilterOk = presenter.FilteredIssueCount == 2 &&
+                                 presenter.FilterCountText.Contains("Error") &&
+                                 presenter.FilterCountText.Contains("2 条") &&
+                                 presenter.FilterCountText.Contains("共 6 条") &&
+                                 presenter.ErrorCount == 2 && presenter.WarningCount == 2 && presenter.InfoCount == 2;
+            for (int i = 0; i < presenter.FilteredIssues.Count; i++)
+            {
+                errorFilterOk &= presenter.FilteredIssues[i].Severity == ModelIssueSeverity.Error;
+            }
+
+            Check(errorFilterOk, "S2-UI: 筛选 Error 时只显示 Error 问题且数量文本同步更新（总数计数保持不变）");
+
+            presenter.SetFilter(ModelIssueFilter.Warning);
+            bool warningFilterOk = presenter.FilteredIssueCount == 2 && presenter.FilterCountText.Contains("Warning");
+            for (int i = 0; i < presenter.FilteredIssues.Count; i++)
+            {
+                warningFilterOk &= presenter.FilteredIssues[i].Severity == ModelIssueSeverity.Warning;
+            }
+
+            Check(warningFilterOk, "S2-UI: 筛选 Warning 时只显示 Warning 问题且数量正确");
+
+            presenter.SetFilter(ModelIssueFilter.Info);
+            bool infoFilterOk = presenter.FilteredIssueCount == 2 && presenter.FilterCountText.Contains("Info");
+            for (int i = 0; i < presenter.FilteredIssues.Count; i++)
+            {
+                infoFilterOk &= presenter.FilteredIssues[i].Severity == ModelIssueSeverity.Info;
+            }
+
+            Check(infoFilterOk, "S2-UI: 筛选 Info 时只显示 Info 问题且数量正确");
+
+            presenter.SetFilter(ModelIssueFilter.All);
+            Check(presenter.FilteredIssueCount == 6 && presenter.FilterCountText.Contains("全部") &&
+                  presenter.FilterCountText.Contains("6 条"),
+                "S2-UI: 筛选“全部”应恢复显示全部问题并更新数量文本");
+
+            // ---------- 选中问题与详情、切换筛选同步清理隐藏的选中项 ----------
+            Check(presenter.SelectIssue(0), "S2-UI: 选中筛选后第一条问题应成功");
+            Check(presenter.HasSelectedIssue && presenter.SelectedFilteredIndex == 0 &&
+                  presenter.SelectedIssue != null && presenter.SelectedIssue.Code == "err_a" &&
+                  presenter.DetailSeverityText == "Error" && presenter.DetailSeverityLabel == "错误" &&
+                  presenter.DetailCodeText == "err_a" && presenter.DetailLocationText == "line 1" &&
+                  presenter.DetailMessageText == "错误 A 的完整说明",
+                "S2-UI: 选中问题后详情区应显示等级、代码、位置与完整描述");
+
+            presenter.SetFilter(ModelIssueFilter.Info);
+            Check(!presenter.HasSelectedIssue && presenter.SelectedFilteredIndex == -1 &&
+                  presenter.SelectedIssue == null && presenter.DetailCodeText == "—" &&
+                  presenter.DetailMessageText.Contains("请选择") &&
+                  !presenter.DetailMessageText.Contains("错误 A"),
+                "S2-UI: 切换筛选隐藏当前选中问题时，应清除选中并让详情区不再显示被隐藏的问题");
+
+            presenter.SetFilter(ModelIssueFilter.All);
+            Check(!presenter.HasSelectedIssue && presenter.DetailMessageText.Contains("请选择"),
+                "S2-UI: 切回“全部”不应复活已被筛选清除的选中项");
+
+            presenter.SetFilter(ModelIssueFilter.Info);
+            Check(presenter.SelectIssue(1) && presenter.SelectedIssue != null &&
+                  presenter.SelectedIssue.Code == "info_b" && presenter.SelectedFilteredIndex == 1 &&
+                  presenter.DetailLocationText == "节点 #1「Root」" &&
+                  presenter.DetailMessageText == "提示 B 的完整说明",
+                "S2-UI: 选中 Info 问题应展示其位置与描述");
+            presenter.SetFilter(ModelIssueFilter.All);
+            Check(presenter.HasSelectedIssue && presenter.SelectedIssue.Code == "info_b" &&
+                  presenter.SelectedFilteredIndex == 5 &&
+                  presenter.DetailCodeText == "info_b" && presenter.DetailMessageText == "提示 B 的完整说明",
+                "S2-UI: 切换筛选后若原选中问题仍可见，应保留选中并更新其下标与详情");
+            presenter.SetFilter(ModelIssueFilter.Warning);
+            Check(!presenter.HasSelectedIssue && presenter.DetailMessageText.Contains("请选择") &&
+                  !presenter.DetailMessageText.Contains("提示 B"),
+                "S2-UI: 选中项再次被筛选隐藏时应立即从详情区移除");
+            presenter.SetFilter(ModelIssueFilter.Info);
+            presenter.SetFilter(ModelIssueFilter.All);
+
+            presenter.SetFilter(ModelIssueFilter.Error);
+            Check(presenter.SelectIssue(1) && presenter.SelectedIssue.Code == "err_b" &&
+                  presenter.DetailLocationText == "面 #3" && presenter.DetailMessageText == "错误 B 的完整说明" &&
+                  presenter.DetailSeverityLabel == "错误",
+                "S2-UI: 选中列表下标应映射到当前筛选结果中的对应问题");
+            presenter.SetFilter(ModelIssueFilter.All);
+            Check(presenter.SelectIssue(-1) && !presenter.HasSelectedIssue &&
+                  presenter.DetailMessageText.Contains("请选择"),
+                "S2-UI: SelectIssue(-1) 应清除当前选中问题");
+            Check(!presenter.SelectIssue(99) && !presenter.HasSelectedIssue,
+                "S2-UI: 选中越界下标应返回 false 且不改变选中状态");
+            Check(!presenter.SelectIssue(0) || presenter.SelectedIssue.Code == "err_a",
+                "S2-UI: 重新选中有效下标应恢复详情显示");
+
+            // ---------- 仅 Info 不影响通过 / 空报告 / 空状态 ----------
+            presenter.SetSelection(infoOnlyEntry, infoOnlyEntry.FileName);
+            Check(presenter.State == ModelInspectionState.Clean && presenter.ErrorCount == 0 &&
+                  presenter.WarningCount == 0 && presenter.InfoCount == 2 &&
+                  presenter.ConclusionText == "检测通过" && presenter.FilteredIssueCount == 2 &&
+                  presenter.HasIssues && presenter.EmptyStateText == "",
+                "S2-UI: 仅含 Info 的报告应判定检测通过且问题列表仍可展示 Info");
+            presenter.SetFilter(ModelIssueFilter.Error);
+            Check(presenter.FilteredIssueCount == 0 && !presenter.HasIssues &&
+                  presenter.EmptyStateText == "当前筛选条件下没有 Error 问题。" &&
+                  presenter.FilterCountText.Contains("Error") && presenter.FilterCountText.Contains("0 条") &&
+                  presenter.ConclusionText == "检测通过" && presenter.InfoCount == 2,
+                "S2-UI: 筛选后无问题时应显示明确空状态，同时保留检测结论与总计数");
+
+            presenter.SetFilter(ModelIssueFilter.All);
+            presenter.SetSelection(emptyReportEntry, emptyReportEntry.FileName);
+            Check(presenter.State == ModelInspectionState.Clean && presenter.TotalIssueCount == 0 &&
+                  presenter.FilteredIssueCount == 0 && !presenter.HasIssues &&
+                  presenter.EmptyStateText == "未发现任何问题。" &&
+                  presenter.FilterCountText.Contains("0 条") && presenter.ConclusionText == "检测通过",
+                "S2-UI: 报告为空且检测通过时应显示“未发现任何问题”空状态");
+
+            presenter.SetSelection(warningEntry, warningEntry.FileName);
+            Check(presenter.State == ModelInspectionState.HasWarnings && presenter.ErrorCount == 0 &&
+                  presenter.WarningCount == 2 && presenter.InfoCount == 2 &&
+                  presenter.ConclusionText == "存在警告" && presenter.TotalIssueCount == 4,
+                "S2-UI: 无 Error 仅有 Warning 的报告应判定存在警告");
+
+            // ---------- 四种未完成/失效状态：明确区分且绝不显示为通过 ----------
+            ModelInspectionEntry unsupportedEntry = NewPresenterEntry(
+                "unsupported", "model.fbx", ModelInspectionState.UnsupportedFormat, null, "当前版本暂不支持 FBX（.fbx）格式的语义检测，目前仅支持 OBJ 模型。", inspectedAt);
+            ModelInspectionEntry fileFailedEntry = NewPresenterEntry(
+                "file-failed", "changed.obj", ModelInspectionState.FileCheckFailed, null, "文件大小已变化：导入时为 100 字节，当前为 120 字节。", inspectedAt);
+            ModelInspectionEntry inspectionFailedEntry = NewPresenterEntry(
+                "inspect-failed", "boom.obj", ModelInspectionState.InspectionFailed, null, "检测器执行异常：InvalidOperationException: boom", inspectedAt);
+            ModelInspectionEntry staleEntry = warningEntry.AsStale("文件状态已发生变化，原检测报告已失效：内容指纹不一致。");
+
+            Check(unsupportedEntry.Report == null && fileFailedEntry.Report == null &&
+                  inspectionFailedEntry.Report == null && staleEntry.Report == null &&
+                  staleEntry.State == ModelInspectionState.Stale && staleEntry.AssetId == warningEntry.AssetId &&
+                  staleEntry.Snapshot == warningEntry.Snapshot,
+                "S2-UI: 未执行/失败/失效记录不得携带报告，失效记录保留素材绑定");
+
+            presenter.SetSelection(unsupportedEntry, unsupportedEntry.FileName);
+            string unsupportedConclusion = presenter.ConclusionText;
+            bool unsupportedShown = presenter.HasSelection && !presenter.HasReport &&
+                                    presenter.ErrorCount == 0 && presenter.WarningCount == 0 &&
+                                    presenter.InfoCount == 0 && presenter.TotalIssueCount == 0 &&
+                                    !presenter.HasIssues && presenter.EmptyStateText == unsupportedEntry.Message &&
+                                    presenter.StatusText == "未执行：格式暂不支持" &&
+                                    unsupportedConclusion != "检测通过" &&
+                                    unsupportedConclusion.Contains("格式暂不支持") &&
+                                    presenter.DetailMessageText.Contains("请选择");
+            presenter.SetSelection(fileFailedEntry, fileFailedEntry.FileName);
+            string fileFailedConclusion = presenter.ConclusionText;
+            bool fileFailedShown = !presenter.HasReport && presenter.ErrorCount == 0 &&
+                                   !presenter.HasIssues && presenter.EmptyStateText == fileFailedEntry.Message &&
+                                   presenter.StatusText == "未执行：文件状态复检失败" &&
+                                   fileFailedConclusion != "检测通过" &&
+                                   fileFailedConclusion.Contains("文件状态复检失败");
+            presenter.SetSelection(inspectionFailedEntry, inspectionFailedEntry.FileName);
+            string inspectionFailedConclusion = presenter.ConclusionText;
+            bool inspectionFailedShown = !presenter.HasReport && presenter.ErrorCount == 0 &&
+                                         !presenter.HasIssues && presenter.EmptyStateText == inspectionFailedEntry.Message &&
+                                         presenter.StatusText == "检测失败：检测器执行异常" &&
+                                         inspectionFailedConclusion != "检测通过" &&
+                                         inspectionFailedConclusion.Contains("检测器执行异常") &&
+                                         !inspectionFailedConclusion.Contains("模型存在错误");
+            presenter.SetSelection(staleEntry, staleEntry.FileName);
+            string staleConclusion = presenter.ConclusionText;
+            bool staleShown = !presenter.HasReport && presenter.ErrorCount == 0 &&
+                              presenter.WarningCount == 0 && presenter.InfoCount == 0 &&
+                              !presenter.HasIssues && presenter.EmptyStateText.Contains("已失效") &&
+                              presenter.StatusText == "报告已失效" && staleConclusion == "报告已失效" &&
+                              staleConclusion != "检测通过" && staleConclusion != "存在警告";
+            Check(unsupportedShown, "S2-UI: 格式暂不支持应显示独立状态与原因、0 计数、无问题列表且不算通过");
+            Check(fileFailedShown, "S2-UI: 文件状态复检失败应显示独立状态与原因、0 计数且不算通过");
+            Check(inspectionFailedShown, "S2-UI: 检测器执行异常应显示独立状态、0 计数且不伪装成模型错误或通过");
+            Check(staleShown, "S2-UI: 已失效报告应清除旧问题与旧结论、0 计数且不算通过");
+
+            var conclusions = new HashSet<string>
+            {
+                "检测失败（模型存在错误）",
+                "未执行检测（文件状态复检失败）",
+                "未执行检测（格式暂不支持）",
+                "检测失败（检测器执行异常）"
+            };
+            Check(conclusions.Count == 4 && conclusions.Contains(modelErrorConclusion) &&
+                  conclusions.Contains(fileFailedConclusion) && conclusions.Contains(unsupportedConclusion) &&
+                  conclusions.Contains(inspectionFailedConclusion) &&
+                  new HashSet<string> { fileFailedConclusion, unsupportedConclusion, inspectionFailedConclusion, modelErrorConclusion }.Count == 4,
+                "S2-UI: 模型错误、复检失败、格式暂不支持、检测器异常四种结论必须互不相同");
+
+            // ---------- 未检测模型 ----------
+            presenter.SetFilter(ModelIssueFilter.Warning);
+            presenter.SetSelection(null, "pending.obj");
+            Check(presenter.HasSelection && presenter.ModelName == "pending.obj" && !presenter.HasEntry &&
+                  presenter.State == null && presenter.StatusText == "尚未检测" &&
+                  presenter.ConclusionText == "尚未检测" &&
+                  presenter.ErrorCount == 0 && presenter.WarningCount == 0 && presenter.InfoCount == 0 &&
+                  presenter.TotalIssueCount == 0 && !presenter.HasIssues &&
+                  presenter.EmptyStateText.Contains("尚未检测") &&
+                  presenter.Filter == ModelIssueFilter.Warning &&
+                  presenter.FilterCountText.Contains("Warning") && presenter.FilterCountText.Contains("0 条"),
+                "S2-UI: 未检测模型应显示尚未检测空状态并保留当前筛选条件");
+
+            // 切换模型后筛选条件保持，但旧选中问题已被清除
+            presenter.SetFilter(ModelIssueFilter.All);
+            presenter.SetSelection(errorEntry, errorEntry.FileName);
+            presenter.SelectIssue(0);
+            presenter.SetSelection(warningEntry, warningEntry.FileName);
+            Check(!presenter.HasSelectedIssue && presenter.DetailMessageText.Contains("请选择") &&
+                  presenter.WarningCount == 2 && presenter.ErrorCount == 0 &&
+                  presenter.FilteredIssueCount == 4,
+                "S2-UI: 切换模型后应清除上一个模型选中的问题，不残留到新模型详情区");
+
+            presenter.SetNoSelection();
+            Check(!presenter.HasSelection && presenter.ModelName == "未选择模型" &&
+                  presenter.ConclusionText == "尚未检测" && !presenter.HasIssues &&
+                  presenter.EmptyStateText.Contains("选择"),
+                "S2-UI: 清空选择后 Presenter 应回到未选择空状态");
+        }
+
+        private static string CopyFixture(string fixtureName, string tempDir, string targetName)
+        {
+            string target = Path.Combine(tempDir, targetName);
+            File.Copy(fixtureName.StartsWith("obj_", StringComparison.Ordinal)
+                    ? ObjFixture(fixtureName)
+                    : ObjInspectFixture(fixtureName),
+                target);
+            return target;
+        }
+
+        private static AssetItem ImportModelForInspection(AssetImportService service, string path)
+        {
+            AssetImportResult result = service.ImportPath(ModuleType.Model3D, path);
+            Check(result != null && result.Success && result.Item != null,
+                "S2-UI: 测试准备导入模型应成功：" + Path.GetFileName(path));
+            return result != null ? result.Item : null;
+        }
+
+        private static ModelInspectionEntry NewPresenterEntry(
+            string assetId,
+            string fileName,
+            ModelInspectionState state,
+            ModelInspectionReport report,
+            string message,
+            DateTime inspectedAt)
+        {
+            var snapshot = new AssetFileSnapshot(
+                @"C:\test\" + fileName,
+                fileName,
+                Path.GetExtension(fileName),
+                100,
+                new DateTime(2026, 12, 30, 9, 0, 0, DateTimeKind.Utc));
+            var item = new AssetItem(
+                ModuleType.Model3D,
+                fileName,
+                snapshot.FullPath,
+                snapshot.Extension,
+                snapshot.FileSize,
+                AssetImportStatus.Ready,
+                new ModelAssetInfo("OBJ"),
+                inspectedAt,
+                assetId,
+                null,
+                snapshot);
+            return report != null
+                ? ModelInspectionEntry.FromReport(item, state, report, inspectedAt)
+                : ModelInspectionEntry.Failure(item, state, message, inspectedAt);
+        }
+
+        private static ModelInspectionEntry NewPresenterEntry(
+            string assetId,
+            string fileName,
+            ModelInspectionState state,
+            ModelInspectionReport report,
+            DateTime inspectedAt)
+        {
+            return NewPresenterEntry(assetId, fileName, state, report, string.Empty, inspectedAt);
         }
 
         private static bool HasIssue(ModelInspectionReport report, string code, ModelIssueSeverity severity, string location)
