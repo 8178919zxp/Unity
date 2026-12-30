@@ -1,0 +1,12 @@
+# 声明了法线但所有面均未引用法线（应删除全部法线；重新检测会出现 missing_normals 提示）
+o AllNormalUnused
+v 0 0 0
+v 1 0 0
+v 0 1 0
+vt 0 0
+vt 1 0
+vt 0 1
+vn 0 0 1
+vn 0 1 0
+usemtl mat_a
+f 1/1 2/2 3/3

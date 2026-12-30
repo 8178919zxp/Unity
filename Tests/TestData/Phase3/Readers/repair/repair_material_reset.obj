@@ -1,0 +1,10 @@
+# 材质面之后出现空 usemtl（写入器会拒绝此类文档；规则本身仍应正确保留材质引用）
+o ResetObj
+v 0 0 0
+v 1 0 0
+v 0 1 0
+v 8 8 8
+usemtl mat_a
+f 1 2 3
+usemtl
+f 1 2 3

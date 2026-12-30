@@ -21,9 +21,10 @@ namespace AssetRepairTool.EditorTools
 {
     /// <summary>
     /// 第三阶段自动化自测（仅在编辑器中运行，不进入运行时构建）：
-    /// 使用 testdata/phase3/readers 下的真实二进制文件验证信息读取、失败不入列表、
-    /// 去重、移除、清空、日志、格式目录、图片预览资格策略与对话框结果处理。
-    /// 结果写入 Editor 日志，并可通过环境变量导出 JSON。
+    /// 默认使用仓库内 Tests/TestData/Phase3/Readers 下的真实夹具验证信息读取、失败不入列表、
+    /// 去重、移除、清空、日志、格式目录、图片预览资格策略与对话框结果处理；
+    /// 可通过 ASSET_REPAIR_TEST_DIR 显式指定其他夹具目录。
+    /// 结果写入 Editor 日志，并可通过 ASSET_REPAIR_TEST_OUT 导出 JSON。
     /// </summary>
     public static class ReaderSelfTest
     {
@@ -46,27 +47,27 @@ namespace AssetRepairTool.EditorTools
             Failures.Clear();
             _passed = 0;
 
-            _dir = Environment.GetEnvironmentVariable("ASSET_REPAIR_TEST_DIR");
-            if (string.IsNullOrWhiteSpace(_dir))
-            {
-                _dir = @"D:\WorkBuddyprojects\Unity_project\testdata\phase3\readers";
-            }
-
-            if (!Directory.Exists(_dir))
-            {
-                throw new DirectoryNotFoundException("测试目录不存在：" + _dir);
-            }
+            _dir = ResolveTestDirectory();
 
             _wavBoundaryDir = Environment.GetEnvironmentVariable("ASSET_REPAIR_WAV_BOUNDARY_DIR");
-            if (string.IsNullOrWhiteSpace(_wavBoundaryDir))
+            if (!string.IsNullOrWhiteSpace(_wavBoundaryDir))
+            {
+                try
+                {
+                    _wavBoundaryDir = Path.GetFullPath(_wavBoundaryDir.Trim());
+                }
+                catch (Exception ex)
+                {
+                    throw new DirectoryNotFoundException(
+                        "ASSET_REPAIR_WAV_BOUNDARY_DIR 指定的目录路径无效：" + _wavBoundaryDir + "（" + ex.Message + "）。", ex);
+                }
+            }
+            else
             {
                 _wavBoundaryDir = Path.Combine(_dir, "wav-boundary");
             }
 
-            if (!Directory.Exists(_wavBoundaryDir))
-            {
-                throw new DirectoryNotFoundException("WAV 边界测试目录不存在：" + _wavBoundaryDir);
-            }
+            EnsureTestDirectoryExists(_wavBoundaryDir, "WAV 边界测试目录");
 
             var logging = new LoggingService();
             AssetInfoReaderRegistry registry = AssetInfoReaderRegistry.CreateDefault();
@@ -160,6 +161,95 @@ namespace AssetRepairTool.EditorTools
             if (Failures.Count > 0)
             {
                 throw new InvalidOperationException($"ReaderSelfTest 失败 {Failures.Count} 项。");
+            }
+        }
+
+        private const string DefaultTestDirectoryRelativePath = "Tests/TestData/Phase3/Readers";
+
+        /// <summary>
+        /// 解析测试夹具目录：优先使用显式环境变量 ASSET_REPAIR_TEST_DIR；
+        /// 未设置时使用仓库内默认目录 Tests/TestData/Phase3/Readers（相对于项目根目录，而非个人绝对路径）。
+        /// 目录缺失时抛出带明确原因与查找位置的异常，绝不静默跳过测试或误报通过。
+        /// </summary>
+        private static string ResolveTestDirectory()
+        {
+            string configured = Environment.GetEnvironmentVariable("ASSET_REPAIR_TEST_DIR");
+            string resolved;
+            string source;
+            if (!string.IsNullOrWhiteSpace(configured))
+            {
+                source = "ASSET_REPAIR_TEST_DIR";
+                try
+                {
+                    resolved = Path.GetFullPath(configured.Trim());
+                }
+                catch (Exception ex)
+                {
+                    throw new DirectoryNotFoundException(
+                        "ASSET_REPAIR_TEST_DIR 指定的测试目录路径无效：" + configured + "（" + ex.Message + "）。", ex);
+                }
+
+                if (!Directory.Exists(resolved))
+                {
+                    throw new DirectoryNotFoundException(
+                        "ASSET_REPAIR_TEST_DIR 指定的测试目录不存在：" + resolved +
+                        "。请检查环境变量，或取消设置以使用仓库内默认目录 " + DefaultTestDirectoryRelativePath + "。");
+                }
+            }
+            else
+            {
+                source = "仓库内默认测试目录";
+                string projectRoot;
+                try
+                {
+                    projectRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
+                }
+                catch (Exception ex)
+                {
+                    throw new DirectoryNotFoundException("无法解析 Unity 项目根目录（Application.dataPath=" + Application.dataPath + "）：" + ex.Message, ex);
+                }
+
+                resolved = Path.GetFullPath(Path.Combine(projectRoot, "Tests", "TestData", "Phase3", "Readers"));
+                if (!Directory.Exists(resolved))
+                {
+                    throw new DirectoryNotFoundException(
+                        "仓库内默认测试资源目录不存在：" + resolved +
+                        "。请确认仓库中的 " + DefaultTestDirectoryRelativePath + " 已完整检出，或通过 ASSET_REPAIR_TEST_DIR 指定测试夹具目录。");
+                }
+            }
+
+            EnsureRequiredTestLayout(resolved, source);
+            return resolved;
+        }
+
+        private static void EnsureRequiredTestLayout(string root, string source)
+        {
+            string[] requiredDirectories = { "obj", "obj-inspect", "repair", "fidelity", "wav-boundary" };
+            var missing = new List<string>();
+            for (int i = 0; i < requiredDirectories.Length; i++)
+            {
+                string candidate = Path.Combine(root, requiredDirectories[i]);
+                if (!Directory.Exists(candidate))
+                {
+                    missing.Add(requiredDirectories[i]);
+                }
+            }
+
+            if (missing.Count > 0)
+            {
+                throw new DirectoryNotFoundException(
+                    source + " 指向的测试资源目录不完整：" + root + "，缺少子目录：" + string.Join("、", missing.ToArray()) +
+                    "。请重新检出完整测试资源，或检查 ASSET_REPAIR_TEST_DIR 是否指向正确的夹具根目录。");
+            }
+        }
+
+        private static void EnsureTestDirectoryExists(string directory, string label)
+        {
+            if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+            {
+                throw new DirectoryNotFoundException(
+                    label + "不存在：" + (string.IsNullOrWhiteSpace(directory) ? "（路径为空）" : directory) +
+                    "。请检查测试资源完整性或对应的目录环境变量。");
             }
         }
 
