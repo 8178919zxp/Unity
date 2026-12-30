@@ -4,7 +4,7 @@
             <ui:VisualElement class="page-header">
                 <ui:VisualElement class="page-header__titles">
                     <ui:Label text="3D 模型处理" class="page-title" />
-                    <ui:Label text="管理 3D 模型及其动画资源；当前支持 OBJ 只读检测，修复与导出将在后续阶段实现。" class="page-subtitle" />
+                    <ui:Label text="管理 3D 模型及其动画资源；当前支持 OBJ 只读检测与自动修复（输出另存到新文件，不修改源文件）。" class="page-subtitle" />
                 </ui:VisualElement>
                 <ui:VisualElement class="page-header__actions">
                     <ui:Label text="只读导入" class="phase-chip" />
@@ -20,7 +20,7 @@
                         <ui:Button name="btn-clear-list" text="清空列表" class="btn btn--ghost btn--small" />
                     </ui:VisualElement>
                     <ui:VisualElement class="format-hint">
-                        <ui:Label text="支持格式：.fbx · .obj · .glb · .dae —— 仅读取文件基础信息；语义检测当前仅支持 OBJ（只读）" class="format-hint__text" />
+                        <ui:Label text="支持格式：.fbx · .obj · .glb · .dae —— 仅读取文件基础信息；语义检测与自动修复当前仅支持 OBJ（只读导入）" class="format-hint__text" />
                     </ui:VisualElement>
                     <ui:VisualElement class="table-head">
                         <ui:Label text="文件名" class="table-head__cell table-head__cell--name" />
@@ -71,7 +71,7 @@
                         </ui:VisualElement>
                     </ui:VisualElement>
                     <ui:VisualElement class="note-box">
-                        <ui:Label text="当前支持 OBJ 只读检测：检测只读取文件并生成报告，不会修改源文件；修复与导出将在后续阶段实现。" class="note-box__text" />
+                        <ui:Label text="当前支持 OBJ 只读检测与未使用数据自动修复：检测与预览均不修改源文件；修复结果另存到独立目录的新文件，并在写入后重新读取和检测验证。" class="note-box__text" />
                     </ui:VisualElement>
                 </ui:VisualElement>
             </ui:VisualElement>
@@ -137,6 +137,103 @@
                         <ui:ScrollView class="inspect-detail__scroll">
                             <ui:Label name="inspect-detail-message" text="请选择一条问题查看详情。" class="inspect-detail__message" />
                         </ui:ScrollView>
+                    </ui:VisualElement>
+                </ui:VisualElement>
+            </ui:VisualElement>
+
+            <ui:VisualElement name="repair-card" class="card card--repair">
+                <ui:VisualElement class="card__header repair-header">
+                    <ui:Label text="模型自动修复（OBJ）" class="card__title" />
+                    <ui:Label name="repair-model-name" text="未选择模型" class="card__meta repair-model-name" />
+                    <ui:Label name="repair-status" text="未选择模型" class="repair-status repair-state--muted" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-topline">
+                    <ui:Label name="repair-hint" text="请在左侧文件列表中选择一个 OBJ 模型文件后再进行自动修复。" class="repair-hint" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-controls">
+                    <ui:Label text="修复规则" class="repair-row__key repair-row__key--inline" />
+                    <ui:Toggle name="repair-rule-vertices" label="删除未使用顶点" class="repair-check" />
+                    <ui:Toggle name="repair-rule-texcoords" label="删除未使用 UV" class="repair-check" />
+                    <ui:Toggle name="repair-rule-normals" label="删除未使用法线" class="repair-check" />
+                    <ui:Label name="repair-rule-note" text="修改规则或输出路径会使旧预览失效" class="repair-note" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-output-row">
+                    <ui:Label text="输出路径" class="repair-row__key" />
+                    <ui:Label name="repair-output-path" text="尚未选择输出路径" class="repair-output-path" />
+                    <ui:Button name="btn-repair-choose-output" text="选择输出路径…" class="btn btn--secondary btn--small repair-button" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-error-row">
+                    <ui:Label name="repair-output-error" text="" class="repair-error" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-actions-row">
+                    <ui:Button name="btn-repair-preview" text="生成修复预览" class="btn btn--secondary btn--small repair-button" />
+                    <ui:Button name="btn-repair-execute" text="执行修复" class="btn btn--primary btn--small repair-button" />
+                    <ui:Label name="repair-action-note" text="预览只读；确认预览有效后才能执行修复。" class="repair-note" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-panels">
+                    <ui:VisualElement name="repair-preview-panel" class="repair-panel">
+                        <ui:Label text="修复预览" class="repair-panel__title" />
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="源文件" class="repair-row__key" />
+                            <ui:Label name="repair-preview-source" text="—" class="repair-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="输出路径" class="repair-row__key" />
+                            <ui:Label name="repair-preview-output" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="修复前检测" class="repair-row__key" />
+                            <ui:Label name="repair-preview-before" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="预计删除" class="repair-row__key" />
+                            <ui:Label name="repair-preview-total" text="—" class="repair-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="执行判定" class="repair-row__key" />
+                            <ui:Label name="repair-preview-verdict" text="尚未生成修复预览。" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-block">
+                            <ui:Label text="各规则预计删除数量" class="repair-block__label" />
+                            <ui:Label name="repair-preview-rules" text="—" class="repair-block__text" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-block">
+                            <ui:Label text="提示与风险" class="repair-block__label" />
+                            <ui:ScrollView class="repair-warnings-scroll">
+                                <ui:Label name="repair-preview-warnings" text="—" class="repair-block__text" />
+                            </ui:ScrollView>
+                        </ui:VisualElement>
+                    </ui:VisualElement>
+                    <ui:VisualElement name="repair-result-panel" class="repair-panel repair-panel--last">
+                        <ui:Label text="修复结果" class="repair-panel__title" />
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="结果状态" class="repair-row__key" />
+                            <ui:Label name="repair-result-status" text="尚未执行修复" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="输出文件" class="repair-row__key" />
+                            <ui:Label name="repair-result-output" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="检测对比" class="repair-row__key" />
+                            <ui:Label name="repair-result-reports" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="重新验证" class="repair-row__key" />
+                            <ui:Label name="repair-result-verified" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="失败原因" class="repair-row__key" />
+                            <ui:Label name="repair-result-reason" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="输出清理" class="repair-row__key" />
+                            <ui:Label name="repair-result-cleanup" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-block">
+                            <ui:Label text="实际删除数量" class="repair-block__label" />
+                            <ui:Label name="repair-result-rules" text="—" class="repair-block__text" />
+                        </ui:VisualElement>
                     </ui:VisualElement>
                 </ui:VisualElement>
             </ui:VisualElement>

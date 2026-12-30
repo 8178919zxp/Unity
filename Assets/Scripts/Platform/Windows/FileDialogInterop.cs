@@ -9,8 +9,9 @@ namespace AssetRepairTool.Platform.Windows
     /// </summary>
     internal static class FileDialogInterop
     {
-        // CLSID_FileOpenDialog / IID_IShellItem
+        // CLSID_FileOpenDialog / CLSID_FileSaveDialog / IID_IShellItem
         internal static readonly Guid CLSID_FileOpenDialog = new Guid("DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7");
+        internal static readonly Guid CLSID_FileSaveDialog = new Guid("C0B4E2F3-BA21-4773-8DBA-335EC946EB8B");
         internal static readonly Guid IID_IShellItem = new Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe");
 
         internal const uint CLSCTX_INPROC_SERVER = 0x00000001;
@@ -131,6 +132,103 @@ namespace AssetRepairTool.Platform.Windows
 
             [PreserveSig]
             int GetSelectedItems(out IShellItemArray ppsai);
+        }
+
+        /// <summary>
+        /// IFileSaveDialog 接口声明：IModalWindow + IFileDialog 部分与 IFileOpenDialog 完全相同的 vtable 顺序，
+        /// 之后是 IFileSaveDialog 特有的 SetSaveAsItem / SetProperties / SetCollection / ApplyProperties（本工程不调用，保留占位）。
+        /// </summary>
+        [ComImport]
+        [Guid("84bccd23-5fde-4cdb-aea4-af64b83d78ab")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        internal interface IFileSaveDialog
+        {
+            // ---- IModalWindow ----
+            [PreserveSig]
+            int Show(IntPtr parent);
+
+            // ---- IFileDialog ----
+            [PreserveSig]
+            int SetFileTypes(uint cFileTypes, IntPtr rgFilterSpec);
+
+            [PreserveSig]
+            int SetFileTypeIndex(uint iFileType);
+
+            [PreserveSig]
+            int GetFileTypeIndex(out uint piFileType);
+
+            [PreserveSig]
+            int Advise(IntPtr pfde, out uint pdwCookie);
+
+            [PreserveSig]
+            int Unadvise(uint dwCookie);
+
+            [PreserveSig]
+            int SetOptions(uint fos);
+
+            [PreserveSig]
+            int GetOptions(out uint pfos);
+
+            [PreserveSig]
+            int SetDefaultFolder(IShellItem psi);
+
+            [PreserveSig]
+            int SetFolder(IShellItem psi);
+
+            [PreserveSig]
+            int GetFolder(out IShellItem ppsi);
+
+            [PreserveSig]
+            int GetCurrentSelection(out IShellItem ppsi);
+
+            [PreserveSig]
+            int SetFileName([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+
+            [PreserveSig]
+            int GetFileName(out IntPtr pszName);
+
+            [PreserveSig]
+            int SetTitle([MarshalAs(UnmanagedType.LPWStr)] string pszTitle);
+
+            [PreserveSig]
+            int SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string pszText);
+
+            [PreserveSig]
+            int SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string pszLabel);
+
+            [PreserveSig]
+            int GetResult(out IShellItem ppsi);
+
+            [PreserveSig]
+            int AddPlaceholder([MarshalAs(UnmanagedType.LPWStr)] string pszText);
+
+            [PreserveSig]
+            int SetDefaultExtension([MarshalAs(UnmanagedType.LPWStr)] string pszDefaultExtension);
+
+            [PreserveSig]
+            int Close(int hr);
+
+            [PreserveSig]
+            int SetClientGuid(ref Guid guid);
+
+            [PreserveSig]
+            int ClearClientData();
+
+            [PreserveSig]
+            int SetFilter(IntPtr pFilter);
+
+            // ---- IFileSaveDialog ----
+            [PreserveSig]
+            int SetSaveAsItem(IShellItem psi);
+
+            [PreserveSig]
+            int SetProperties(IntPtr pStore);
+
+            [PreserveSig]
+            int SetCollection(IntPtr pEnum);
+
+            [PreserveSig]
+            int ApplyProperties(IShellItem psi, IntPtr pStore, IntPtr hwnd, IntPtr pSink);
         }
 
         [ComImport]

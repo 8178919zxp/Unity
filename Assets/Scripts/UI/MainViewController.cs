@@ -34,6 +34,9 @@ namespace AssetRepairTool.UI
         private AssetImportService _assetService;
         private AssetTaskGate _taskGate;
         private ModelInspectionService _modelInspectionService;
+        private ModelRepairService _modelRepairService;
+        private IFileSavePicker _fileSavePicker;
+        private IFileRecheckService _recheckService;
         private NavigationBar _navigation;
         private LogPanelView _logPanel;
         private TopMenuBar _topMenuBar;
@@ -97,8 +100,8 @@ namespace AssetRepairTool.UI
                 _logging,
                 FilePickerFactory.Create(),
                 AssetInfoReaderRegistry.CreateDefault());
-            var recheckService = new AssetFileRecheckService();
-            _taskGate = new AssetTaskGate(_logging, recheckService);
+            _recheckService = new AssetFileRecheckService();
+            _taskGate = new AssetTaskGate(_logging, _recheckService);
 
             // 模型域组合根：创建编解码器注册表并注册当前唯一已实现的 OBJ 编解码器（只读检测/写入由编解码器自行声明）。
             var modelCodecRegistry = new ModelCodecRegistry();
@@ -106,8 +109,17 @@ namespace AssetRepairTool.UI
             _modelInspectionService = new ModelInspectionService(
                 _logging,
                 _taskGate,
-                recheckService,
+                _recheckService,
                 modelCodecRegistry);
+
+            // 修复服务：复用编解码器注册表与统一门禁，仅注册 OBJ 第一批规则（删除未使用顶点/UV/法线）。
+            _modelRepairService = new ModelRepairService(
+                _logging,
+                _taskGate,
+                _recheckService,
+                modelCodecRegistry,
+                ModelRepairRuleRegistry.CreateDefault());
+            _fileSavePicker = FilePickerFactory.CreateSavePicker();
 
             // 2. 日志面板：订阅日志服务事件，负责日志的显示、滚动和清空。
             var logPanelElement = root.Q<VisualElement>("log-panel");
@@ -152,7 +164,15 @@ namespace AssetRepairTool.UI
 
         private void CreatePages()
         {
-            RegisterPage(new ModelPageController(_modelPageTemplate, _logging, _assetService, _taskGate, _modelInspectionService));
+            RegisterPage(new ModelPageController(
+                _modelPageTemplate,
+                _logging,
+                _assetService,
+                _taskGate,
+                _modelInspectionService,
+                _modelRepairService,
+                _fileSavePicker,
+                _recheckService));
             RegisterPage(new AudioPageController(_audioPageTemplate, _logging, _assetService, _taskGate));
             RegisterPage(new ImagePageController(_imagePageTemplate, _logging, _assetService, _taskGate));
             RegisterPage(new SkyboxPageController(_skyboxPageTemplate, _logging, _assetService, _taskGate));

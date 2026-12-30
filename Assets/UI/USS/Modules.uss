@@ -966,3 +966,253 @@
     color: #C3CCD8;
     white-space: normal;
 }
+
+/* ------------------------------- 模型自动修复 ------------------------------- */
+
+.card--repair {
+    margin-bottom: 8px;
+}
+
+.repair-header {
+    flex-wrap: nowrap;
+}
+
+.repair-model-name {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.repair-status {
+    flex-shrink: 0;
+    padding: 3px 10px;
+    font-size: 11px;
+    -unity-font-style: bold;
+    border-width: 1px;
+    border-radius: 10px;
+}
+
+.repair-status.repair-state--muted {
+    color: #8B96A6;
+    background-color: #1F252D;
+    border-color: #2C3440;
+}
+
+.repair-status.repair-state--info {
+    color: #6FA5EA;
+    background-color: rgba(61, 126, 219, 0.14);
+    border-color: rgba(61, 126, 219, 0.4);
+}
+
+.repair-status.repair-state--ok {
+    color: #48C78E;
+    background-color: rgba(72, 199, 142, 0.14);
+    border-color: rgba(72, 199, 142, 0.4);
+}
+
+.repair-status.repair-state--warn {
+    color: #E0A94A;
+    background-color: rgba(224, 169, 74, 0.14);
+    border-color: rgba(224, 169, 74, 0.4);
+}
+
+.repair-status.repair-state--error {
+    color: #E8737C;
+    background-color: rgba(232, 115, 124, 0.14);
+    border-color: rgba(232, 115, 124, 0.4);
+}
+
+.repair-topline {
+    height: 22px;
+    margin-bottom: 8px;
+    overflow: hidden;
+}
+
+.repair-hint {
+    flex-grow: 1;
+    flex-shrink: 1;
+    min-width: 0;
+    font-size: 11px;
+    color: #9BA9BC;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.repair-controls {
+    flex-direction: row;
+    align-items: center;
+    min-height: 24px;
+    margin-bottom: 6px;
+}
+
+.repair-check {
+    flex-shrink: 0;
+    margin-right: 14px;
+    font-size: 11px;
+    color: #C3CCD8;
+}
+
+.repair-check .unity-toggle__text {
+    font-size: 11px;
+    color: #C3CCD8;
+}
+
+.repair-check .unity-toggle__input {
+    width: 14px;
+    height: 14px;
+    margin-right: 4px;
+}
+
+.repair-row__key {
+    width: 88px;
+    flex-shrink: 0;
+    font-size: 11px;
+    color: #7E8998;
+}
+
+.repair-row__key--inline {
+    width: 64px;
+}
+
+.repair-note {
+    flex-grow: 1;
+    flex-shrink: 1;
+    min-width: 0;
+    font-size: 11px;
+    color: #7E8998;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.repair-output-row {
+    flex-direction: row;
+    align-items: center;
+    min-height: 26px;
+    margin-bottom: 4px;
+}
+
+.repair-output-path {
+    flex-grow: 1;
+    flex-shrink: 1;
+    min-width: 0;
+    height: 24px;
+    padding: 0 8px;
+    margin-right: 8px;
+    font-size: 11px;
+    color: #C3CCD8;
+    background-color: #111419;
+    border-width: 1px;
+    border-color: #2C3440;
+    border-radius: 4px;
+    -unity-text-align: middle-left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.repair-button {
+    flex-shrink: 0;
+}
+
+.repair-error-row {
+    height: 16px;
+    margin-bottom: 2px;
+    overflow: hidden;
+}
+
+.repair-error {
+    font-size: 11px;
+    color: #E8737C;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.repair-actions-row {
+    flex-direction: row;
+    align-items: center;
+    margin-bottom: 8px;
+}
+
+.repair-actions-row .repair-button {
+    margin-right: 8px;
+}
+
+.repair-panels {
+    flex-direction: row;
+    align-items: stretch;
+}
+
+.repair-panel {
+    flex-grow: 1;
+    flex-basis: 0;
+    min-width: 0;
+    min-height: 196px;
+    margin-right: 12px;
+    padding: 8px 10px;
+    background-color: #1F242B;
+    border-width: 1px;
+    border-color: #29313B;
+    border-radius: 5px;
+}
+
+.repair-panel--last {
+    margin-right: 0;
+}
+
+.repair-panel__title {
+    margin-bottom: 6px;
+    font-size: 12px;
+    -unity-font-style: bold;
+    color: #DCE4EE;
+}
+
+.repair-kv-row {
+    flex-direction: row;
+    align-items: flex-start;
+    padding: 3px 0;
+    border-bottom-width: 1px;
+    border-bottom-color: #262D36;
+}
+
+.repair-row__value {
+    flex-grow: 1;
+    flex-shrink: 1;
+    min-width: 0;
+    font-size: 11px;
+    color: #C3CCD8;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.repair-row__value--wrap {
+    white-space: normal;
+}
+
+.repair-block {
+    margin-top: 6px;
+}
+
+.repair-block__label {
+    margin-bottom: 2px;
+    font-size: 11px;
+    color: #7E8998;
+}
+
+.repair-block__text {
+    font-size: 11px;
+    color: #C3CCD8;
+    white-space: normal;
+}
+
+.repair-warnings-scroll {
+    max-height: 58px;
+    padding: 4px 6px;
+    background-color: #171B21;
+    border-width: 1px;
+    border-color: #2C3440;
+    border-radius: 4px;
+}

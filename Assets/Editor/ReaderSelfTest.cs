@@ -15,6 +15,7 @@ using AssetRepairTool.Recheck;
 using AssetRepairTool.Services;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.UIElements;
 
 namespace AssetRepairTool.EditorTools
 {
@@ -96,6 +97,9 @@ namespace AssetRepairTool.EditorTools
                 TestObjRepairRuleEdgeCases();
                 TestModelRepairRuleRegistry();
                 TestModelRepairService();
+                TestModelRepairPresenter();
+                TestModelRepairFlow();
+                TestModelPageRepairUiWiring();
 
                 Check(changedModules.Contains(ModuleType.Model3D), "Model3D 列表变更事件应被触发");
                 Check(changedModules.Contains(ModuleType.Audio), "Audio 列表变更事件应被触发");
@@ -5288,6 +5292,695 @@ namespace AssetRepairTool.EditorTools
             }
 
             return false;
+        }
+
+        // ================================================================== 第四阶段 S3 第四步：自动修复 UI 状态与流程
+
+        private sealed class StubFileSavePicker : IFileSavePicker
+        {
+            public StubFileSavePicker(Func<FileSaveRequest, FilePickResult> handler = null)
+            {
+                Handler = handler;
+            }
+
+            public Func<FileSaveRequest, FilePickResult> Handler { get; set; }
+            public FileSaveRequest LastRequest { get; private set; }
+            public int CallCount { get; private set; }
+
+            public FilePickResult PickSaveFile(FileSaveRequest request)
+            {
+                CallCount++;
+                LastRequest = request;
+                return Handler != null ? Handler(request) : FilePickResult.Cancelled();
+            }
+        }
+
+        private static readonly string[] AllObjRepairRuleIds =
+        {
+            UnusedVertexRepairRule.RuleIdValue,
+            UnusedTexCoordRepairRule.RuleIdValue,
+            UnusedNormalRepairRule.RuleIdValue
+        };
+
+        private static void TestModelRepairPresenter()
+        {
+            var presenter = new ModelRepairPresenter();
+            Check(presenter.Phase == ModelRepairPhase.NoSelection && presenter.StatusText == "未选择模型" &&
+                  presenter.StatusTone == ModelRepairTone.Muted && presenter.ModelName == "未选择模型" &&
+                  !presenter.HasSelection && !presenter.CanChooseOutput && !presenter.CanBuildPreview && !presenter.CanExecute &&
+                  presenter.OutputErrorText == "—" && presenter.HintText.Contains("OBJ"),
+                "S3-UI-P: 未选择模型时提示明确且所有修复操作不可用");
+            Check(presenter.SelectedRuleIds.Count == 3 && presenter.IsRuleSelected(AllObjRepairRuleIds[0]) &&
+                  presenter.IsRuleSelected(AllObjRepairRuleIds[1]) && presenter.IsRuleSelected(AllObjRepairRuleIds[2]) &&
+                  presenter.SelectedRuleIds[0] == AllObjRepairRuleIds[0] &&
+                  presenter.SelectedRuleIds[1] == AllObjRepairRuleIds[1] &&
+                  presenter.SelectedRuleIds[2] == AllObjRepairRuleIds[2],
+                "S3-UI-P: 默认三项修复规则全选且顺序固定为顶点→UV→法线");
+
+            using (var env = new RepairTestEnv())
+            {
+                AssetItem fbx = env.Import(Path.Combine(_dir, "model_sample.fbx"));
+                presenter.SetSelection(fbx);
+                Check(presenter.Phase == ModelRepairPhase.Unsupported && presenter.StatusText == "暂不支持" &&
+                      presenter.StatusTone == ModelRepairTone.Warn && !presenter.CanChooseOutput &&
+                      !presenter.CanBuildPreview && !presenter.CanExecute && presenter.HintText.Contains("仅支持 OBJ"),
+                    "S3-UI-P: 选中非 OBJ 素材提示仅支持 OBJ 且不能选择输出/预览/执行");
+
+                string source = env.CopySourceFixture("repair_unused_vertex.obj", "presenter_vertex.obj");
+                AssetItem item = env.Import(source);
+                string outputPath = env.OutputPath("presenter_out.obj");
+
+                presenter.SetSelection(item);
+                Check(presenter.Phase == ModelRepairPhase.Idle && presenter.StatusText == "尚未生成预览" &&
+                      presenter.ModelName == "presenter_vertex.obj" && presenter.CanChooseOutput &&
+                      !presenter.CanBuildPreview && !presenter.CanExecute && presenter.HintText.Contains("选择输出路径"),
+                    "S3-UI-P: 选中 OBJ 未选输出路径时处于待预览状态");
+
+                ModelRepairPreview readyPreview = env.Service.BuildPreview(item, outputPath, AllObjRepairRuleIds);
+                Check(readyPreview != null && readyPreview.CanExecute && readyPreview.TotalRemovedCount == 3,
+                    "S3-UI-P: 准备可执行预览成功（真实夹具预计删除 3 个顶点）");
+
+                int logBefore = env.Logging.Entries.Count;
+                presenter.SetOutputPath(outputPath);
+                presenter.SetPreview(readyPreview, AllObjRepairRuleIds);
+                Check(presenter.Phase == ModelRepairPhase.PreviewReady && presenter.StatusText == "预览就绪：可执行修复" &&
+                      presenter.StatusTone == ModelRepairTone.Ok && presenter.HasPreview && presenter.CanExecute &&
+                      presenter.PreviewSourceText == "presenter_vertex.obj" &&
+                      presenter.PreviewOutputText == readyPreview.OutputPath &&
+                      presenter.PreviewBeforeText.Contains("检测通过") &&
+                      presenter.PreviewBeforeText.Contains("Error 0 / Warning 0 / Info ") &&
+                      presenter.PreviewRulesText.Contains("删除未使用顶点：预计删除 3 个") &&
+                      presenter.PreviewRulesText.Contains("删除未使用 UV：预计删除 0 个") &&
+                      presenter.PreviewRulesText.Contains("删除未使用法线：预计删除 0 个") &&
+                      presenter.PreviewTotalText == "预计共删除 3 项" &&
+                      presenter.PreviewVerdictText.Contains("允许执行") &&
+                      !string.IsNullOrEmpty(presenter.PreviewWarningsText) && presenter.PreviewWarningsText != "—",
+                    "S3-UI-P: 预览成功展示源文件/输出路径/修复前结论/各规则预计删除/总数/判定/提示");
+                Check(env.Logging.Entries.Count == logBefore && !File.Exists(outputPath),
+                    "S3-UI-P: 绑定预览与生成预览不写文件、不产生操作日志");
+
+                Check(presenter.SetRuleSelected(UnusedNormalRepairRule.RuleIdValue, false) &&
+                      !presenter.IsRuleSelected(UnusedNormalRepairRule.RuleIdValue) && presenter.SelectedRuleCount == 2 &&
+                      presenter.Phase == ModelRepairPhase.PreviewInvalidated && presenter.StatusText == "预览已失效" &&
+                      !presenter.HasPreview && !presenter.CanExecute &&
+                      presenter.PreviewVerdictText.Contains("预览已失效") &&
+                      presenter.HintText.Contains("旧预览已失效"),
+                    "S3-UI-P: 取消规则后旧预览立即失效且不可执行");
+                Check(!presenter.SetRuleSelected(UnusedNormalRepairRule.RuleIdValue, false) &&
+                      !presenter.SetRuleSelected("no_such_rule", false),
+                    "S3-UI-P: 重复设置相同规则状态或未知规则返回 false 且不改变状态");
+                Check(presenter.SetRuleSelected(UnusedNormalRepairRule.RuleIdValue, true) &&
+                      presenter.IsRuleSelected(UnusedNormalRepairRule.RuleIdValue) && presenter.SelectedRuleCount == 3,
+                    "S3-UI-P: 重新勾选规则恢复三项选择");
+
+                presenter.SetOutputPath(outputPath);
+                presenter.SetPreview(readyPreview, AllObjRepairRuleIds);
+                Check(presenter.CanExecute, "S3-UI-P: 恢复有效预览后可执行");
+                string otherOutput = env.OutputPath("presenter_other.obj");
+                Check(presenter.SetOutputPath(otherOutput) && presenter.OutputPath == otherOutput &&
+                      presenter.Phase == ModelRepairPhase.PreviewInvalidated && !presenter.CanExecute &&
+                      presenter.PreviewVerdictText.Contains("输出路径已变化"),
+                    "S3-UI-P: 输出路径变化后旧预览失效");
+                Check(!presenter.SetOutputPath(otherOutput), "S3-UI-P: 相同输出路径不重复触发失效");
+
+                presenter.SetOutputError("保存对话框失败：拒绝访问");
+                Check(presenter.OutputErrorText.Contains("拒绝访问") && presenter.HintText.Contains("输出路径选择失败"),
+                    "S3-UI-P: 保存对话框错误可展示并给出提示");
+                presenter.SetOutputPath(outputPath);
+                Check(presenter.OutputErrorText == "—", "S3-UI-P: 重新成功选择路径后清除输出错误");
+
+                string source2 = env.CopySourceFixture("repair_no_unused.obj", "presenter_no_unused.obj");
+                AssetItem item2 = env.Import(source2);
+                var presenter2 = new ModelRepairPresenter();
+                presenter2.SetSelection(item2);
+                presenter2.SetOutputPath(env.OutputPath("presenter_no_unused_out.obj"));
+                presenter2.SetPreview(readyPreview, AllObjRepairRuleIds);
+                Check(!presenter2.HasPreview && !presenter2.CanExecute &&
+                      presenter2.Phase == ModelRepairPhase.PreviewInvalidated &&
+                      presenter2.StatusText == "预览生成失败" && presenter2.PreviewVerdictText.Contains("不匹配"),
+                    "S3-UI-P: 预览与当前素材 ID/快照不匹配时拒绝绑定并明确失效");
+
+                ModelRepairPreview noChangePreview = env.Service.BuildPreview(item2, presenter2.OutputPath, AllObjRepairRuleIds);
+                presenter2.SetPreview(noChangePreview, AllObjRepairRuleIds);
+                Check(noChangePreview != null && noChangePreview.Status == ModelRepairStatus.NoChanges &&
+                      presenter2.Phase == ModelRepairPhase.PreviewNoChanges && presenter2.StatusText == "无需修复" &&
+                      presenter2.StatusTone == ModelRepairTone.Info && !presenter2.CanExecute &&
+                      !presenter2.BeginExecuting() && presenter2.PreviewTotalText == "预计共删除 0 项" &&
+                      presenter2.PreviewVerdictText.Contains("无需修复") && presenter2.HintText.Contains("未发现可自动修复"),
+                    "S3-UI-P: 无修改内容时明确显示无需修复，绝不显示为修复成功且不可执行");
+
+                presenter2.SetRuleSelected(UnusedVertexRepairRule.RuleIdValue, false);
+                presenter2.SetRuleSelected(UnusedNormalRepairRule.RuleIdValue, false);
+                Check(presenter2.SelectedRuleCount == 1, "S3-UI-P: 规则可独立取消到仅剩 1 条");
+                presenter2.SetSelection(item);
+                Check(presenter2.SelectedRuleCount == 3 && presenter2.IsRuleSelected(UnusedVertexRepairRule.RuleIdValue) &&
+                      presenter2.IsRuleSelected(UnusedTexCoordRepairRule.RuleIdValue) &&
+                      presenter2.IsRuleSelected(UnusedNormalRepairRule.RuleIdValue),
+                    "S3-UI-P: 切换选中素材后规则恢复默认三项全选，避免旧规则选择沿用到新素材");
+                presenter2.SetSelection(item2);
+                presenter2.SetPreview(noChangePreview, AllObjRepairRuleIds);
+
+                string txtOut = env.OutputPath("presenter_out.txt");
+                ModelRepairPreview blockedPreview = env.Service.BuildPreview(item, txtOut, AllObjRepairRuleIds);
+                presenter.SetOutputPath(txtOut);
+                presenter.SetPreview(blockedPreview, AllObjRepairRuleIds);
+                Check(blockedPreview != null && blockedPreview.Status == ModelRepairStatus.OutputPathInvalid &&
+                      presenter.Phase == ModelRepairPhase.PreviewBlocked && presenter.StatusText == "无法执行修复" &&
+                      presenter.StatusTone == ModelRepairTone.Error && !presenter.CanExecute &&
+                      presenter.PreviewVerdictText.Contains("不可执行") && presenter.PreviewVerdictText.Contains(".obj") &&
+                      presenter.PreviewRulesText.Contains("未估算") && presenter.PreviewTotalText.Contains("未计算"),
+                    "S3-UI-P: 输出路径非法时预览阻断并明确标注未计算删除数量");
+
+                presenter.SetPreviewError("读取模型失败：bad");
+                Check(presenter.Phase == ModelRepairPhase.PreviewInvalidated && presenter.StatusText == "预览生成失败" &&
+                      presenter.HintText.Contains("读取模型失败") && !presenter.CanExecute && !presenter.HasPreview,
+                    "S3-UI-P: 预览生成失败显示具体原因且不可执行");
+                presenter.SetPreview(null, null);
+                Check(presenter.StatusText == "预览生成失败" && !presenter.CanExecute,
+                    "S3-UI-P: 预览返回空时按失败处理，不伪装可执行");
+
+                presenter.SetOutputPath(outputPath);
+                presenter.SetPreview(readyPreview, AllObjRepairRuleIds);
+                Check(presenter.CanExecute && presenter.BeginExecuting(),
+                    "S3-UI-P: 有效预览下可进入正在修复状态");
+                Check(presenter.IsExecuting && presenter.Phase == ModelRepairPhase.Executing &&
+                      presenter.StatusText == "正在修复…" && !presenter.CanChooseOutput &&
+                      !presenter.CanBuildPreview && !presenter.CanExecute && !presenter.BeginExecuting(),
+                    "S3-UI-P: 执行期间显示正在修复且禁止重复触发/选择/预览");
+                presenter.SetExecutionException("模拟异常：boom", outputPath);
+                Check(presenter.Phase == ModelRepairPhase.Failed && presenter.StatusText == "修复失败" &&
+                      presenter.StatusTone == ModelRepairTone.Error &&
+                      presenter.ResultStatusText == "修复失败：执行异常" &&
+                      presenter.ResultFailureText.Contains("boom") &&
+                      presenter.ResultVerifiedText.StartsWith("未执行修复后验证") &&
+                      presenter.ResultCleanupText.Contains("手动检查输出路径") &&
+                      presenter.ResultCleanupText.Contains(outputPath) && !presenter.IsExecuting,
+                    "S3-UI-P: 执行异常如实显示失败与需手动检查的输出路径，不伪装成功");
+
+                presenter.SetNoSelection();
+                Check(presenter.Phase == ModelRepairPhase.NoSelection && !presenter.HasSelection &&
+                      !presenter.HasOutputPath && !presenter.HasPreview && !presenter.HasResult &&
+                      presenter.OutputErrorText == "—" && presenter.StatusText == "未选择模型",
+                    "S3-UI-P: 清空选中后路径/预览/结果全部复位");
+            }
+
+            string cleanupSuccess = ModelRepairPresenter.FormatCleanupText(true, false, true, @"C:\o\a.obj", @"C:\o\a.mtl");
+            string cleanupSuccessNoMtl = ModelRepairPresenter.FormatCleanupText(true, false, true, @"C:\o\a.obj", "");
+            string cleanupDone = ModelRepairPresenter.FormatCleanupText(false, true, true, @"C:\o\a.obj", @"C:\o\a.mtl");
+            string cleanupResidual = ModelRepairPresenter.FormatCleanupText(false, true, false, @"C:\o\a.obj", @"C:\o\a.mtl");
+            string cleanupSameMtl = ModelRepairPresenter.FormatCleanupText(false, true, false, @"C:\o\a.obj", @"C:\o\a.obj");
+            string cleanupNotNeeded = ModelRepairPresenter.FormatCleanupText(false, false, true, @"C:\o\a.obj", "");
+            Check(cleanupSuccess.Contains("输出文件已保留") && cleanupSuccess.Contains(@"C:\o\a.mtl") &&
+                  cleanupSuccessNoMtl.Contains("输出文件已保留") && !cleanupSuccessNoMtl.Contains(".mtl"),
+                "S3-UI-P: 成功清理文案显示保留输出及配套 MTL");
+            Check(cleanupDone.Contains("已清理本次生成的输出文件"),
+                "S3-UI-P: 失败后清理成功明确提示无半成品");
+            Check(cleanupResidual.Contains("清理失败") && cleanupResidual.Contains(@"C:\o\a.obj") &&
+                  cleanupResidual.Contains(@"C:\o\a.mtl") && cleanupResidual.Contains("手动检查"),
+                "S3-UI-P: 清理失败列出输出 OBJ 与配套 MTL 残留路径");
+            Check(cleanupSameMtl.Split(new[] { @"C:\o\a.obj" }, StringSplitOptions.None).Length == 2 &&
+                  cleanupNotNeeded.Contains("未生成本次输出文件"),
+                "S3-UI-P: 残留路径去重且未写入时说明无需清理");
+            Check(ModelRepairPresenter.FormatExceptionCleanupText(@"C:\o\a.obj").Contains(@"C:\o\a.obj") &&
+                  ModelRepairPresenter.FormatExceptionCleanupText("").Contains("手动检查输出位置"),
+                "S3-UI-P: 执行异常清理文案提示手动检查且不虚构清理结果");
+
+            var reportCapabilities = ModelCapabilities.Read | ModelCapabilities.Inspect;
+            Check(ModelRepairPresenter.FormatReportConclusion(null).Contains("未获取到检测报告") &&
+                  ModelRepairPresenter.FormatReportConclusion(ModelInspectionReport.Create(
+                      "obj", "x", reportCapabilities,
+                      new[] { new ModelInspectionIssue(ModelIssueSeverity.Error, "e1", "m", "") }, "s")).Contains("模型存在错误") &&
+                  ModelRepairPresenter.FormatReportConclusion(ModelInspectionReport.Create(
+                      "obj", "x", reportCapabilities,
+                      new[] { new ModelInspectionIssue(ModelIssueSeverity.Warning, "w1", "m", "") }, "s")).Contains("存在警告") &&
+                  ModelRepairPresenter.FormatReportConclusion(ModelInspectionReport.Create(
+                      "obj", "x", reportCapabilities,
+                      new[] { new ModelInspectionIssue(ModelIssueSeverity.Info, "i1", "m", "") }, "s")).Contains("检测通过"),
+                "S3-UI-P: 修复前检测结论文案与检测卡片口径一致（Info 不影响通过）");
+            Check(ModelRepairPresenter.StatusDisplayName(ModelRepairStatus.VerificationFailed).Contains("校验失败") &&
+                  ModelRepairPresenter.StatusDisplayName(ModelRepairStatus.OutputFileExists).Contains("已存在") &&
+                  ModelRepairPresenter.StatusDisplayName(ModelRepairStatus.WriterIncompatible).Contains("不兼容") &&
+                  ModelRepairPresenter.StatusDisplayName(ModelRepairStatus.SourceModified).Contains("源文件") &&
+                  ModelRepairPresenter.StatusDisplayName(ModelRepairStatus.NoChanges).Contains("无需修复"),
+                "S3-UI-P: 失败与无需修复状态中文名称明确区分");
+        }
+
+        private static void TestModelRepairFlow()
+        {
+            using (var env = new RepairTestEnv())
+            {
+                var picker = new StubFileSavePicker(_ => FilePickResult.Cancelled());
+                var flow = new ModelRepairFlow(env.Service, picker);
+                ModelRepairPresenter p = flow.Presenter;
+
+                // ---------- 未选择素材 ----------
+                Check(flow.ChooseOutputPath() == SavePathPickOutcome.NotAvailable && picker.CallCount == 0 &&
+                      flow.BuildPreview() == null && !flow.BeginExecute() && flow.CompleteExecute() == null &&
+                      p.Phase == ModelRepairPhase.NoSelection,
+                    "S3-UI-F: 未选中素材时选择路径/预览/执行均不可用且不弹对话框");
+                flow.SelectAsset(null);
+                Check(p.Phase == ModelRepairPhase.NoSelection && !p.HasSelection,
+                    "S3-UI-F: 空选中保持空状态");
+
+                // ---------- 非 OBJ ----------
+                AssetItem fbx = env.Import(Path.Combine(_dir, "model_sample.fbx"));
+                flow.SelectAsset(fbx);
+                Check(flow.ChooseOutputPath() == SavePathPickOutcome.NotAvailable && picker.CallCount == 0 &&
+                      flow.BuildPreview() == null && !flow.BeginExecute() && p.Phase == ModelRepairPhase.Unsupported,
+                    "S3-UI-F: 非 OBJ 素材不可选择输出/预览/执行");
+
+                // ---------- 正常 OBJ：对话框取消 ----------
+                string source = env.CopySourceFixture("repair_unused_vertex.obj", "flow_vertex.obj");
+                AssetItem item = env.Import(source);
+                flow.SelectAsset(item);
+                string outputPath = env.OutputPath("flow_vertex_repaired.obj");
+                picker.Handler = _ => FilePickResult.Cancelled();
+                int logBaseline = env.Logging.Entries.Count;
+                SavePathPickOutcome cancelled = flow.ChooseOutputPath();
+                Check(cancelled == SavePathPickOutcome.Cancelled && picker.CallCount == 1 &&
+                      picker.LastRequest != null &&
+                      picker.LastRequest.SuggestedFileName == "flow_vertex_repaired.obj" &&
+                      picker.LastRequest.DefaultExtension == "obj" &&
+                      picker.LastRequest.Title.Length > 0 &&
+                      picker.LastRequest.Filters.Count == 1 &&
+                      picker.LastRequest.Filters[0].Patterns.AnyContains("*.obj") &&
+                      picker.LastRequest.InitialDirectory == env.Root &&
+                      !p.HasOutputPath && p.Phase == ModelRepairPhase.Idle &&
+                      !File.Exists(outputPath) && env.Logging.Entries.Count == logBaseline,
+                    "S3-UI-F: 保存对话框取消不改变路径/不执行/不写日志；默认文件名 _repaired.obj、过滤 *.obj、初始目录避开源目录");
+
+                picker.Handler = _ => FilePickResult.Failed("保存对话框拒绝访问", unchecked((int)0x80070005));
+                Check(flow.ChooseOutputPath() == SavePathPickOutcome.Failed &&
+                      p.OutputErrorText.Contains("拒绝访问") && !p.HasOutputPath &&
+                      p.HintText.Contains("输出路径选择失败"),
+                    "S3-UI-F: 保存对话框失败给出明确提示且不设置输出路径");
+                picker.Handler = _ => throw new InvalidOperationException("dialog boom");
+                Check(flow.ChooseOutputPath() == SavePathPickOutcome.Failed &&
+                      p.OutputErrorText.Contains("dialog boom") && !p.HasOutputPath,
+                    "S3-UI-F: 保存对话框异常被捕获并提示，不崩溃不执行");
+                picker.Handler = _ => FilePickResult.Unavailable("平台不支持保存对话框");
+                Check(flow.ChooseOutputPath() == SavePathPickOutcome.Failed &&
+                      p.OutputErrorText.Contains("平台不支持"),
+                    "S3-UI-F: 保存对话框不可用提示明确");
+
+                picker.Handler = _ => FilePickResult.Success(new[] { outputPath });
+                Check(flow.ChooseOutputPath() == SavePathPickOutcome.Chosen && p.OutputPath == outputPath &&
+                      p.OutputErrorText == "—" && p.CanBuildPreview && p.Phase == ModelRepairPhase.Idle,
+                    "S3-UI-F: 成功选择输出路径后可生成预览");
+
+                // ---------- 规则独立选择 ----------
+                flow.SetRuleSelected(UnusedVertexRepairRule.RuleIdValue, false);
+                flow.SetRuleSelected(UnusedTexCoordRepairRule.RuleIdValue, false);
+                flow.SetRuleSelected(UnusedNormalRepairRule.RuleIdValue, false);
+                Check(p.SelectedRuleCount == 0 && !p.CanBuildPreview && flow.BuildPreview() == null &&
+                      p.HintText.Contains("至少选择一项"),
+                    "S3-UI-F: 取消全部规则时不可预览并提示至少选择一项");
+                flow.SetRuleSelected(UnusedNormalRepairRule.RuleIdValue, true);
+                Check(p.SelectedRuleIds.Count == 1 && p.SelectedRuleIds[0] == UnusedNormalRepairRule.RuleIdValue &&
+                      p.CanBuildPreview,
+                    "S3-UI-F: 仅勾选法线规则时只使用该规则");
+                ModelRepairPreview normalOnly = flow.BuildPreview();
+                Check(normalOnly != null && normalOnly.Status == ModelRepairStatus.NoChanges &&
+                      p.Phase == ModelRepairPhase.PreviewNoChanges &&
+                      p.PreviewRulesText.Contains("删除未使用法线：预计删除 0 个") &&
+                      !p.PreviewRulesText.Contains("删除未使用顶点") &&
+                      p.PreviewTotalText == "预计共删除 0 项" && !p.CanExecute,
+                    "S3-UI-F: 仅选法线规则对未使用顶点模型显示无需修复且不可执行");
+                Check(!File.Exists(outputPath) && env.Logging.Entries.Count == logBaseline,
+                    "S3-UI-F: 无修改内容预览不写文件、不写日志");
+
+                // ---------- 预览成功与失效 ----------
+                flow.SetRuleSelected(UnusedVertexRepairRule.RuleIdValue, true);
+                flow.SetRuleSelected(UnusedTexCoordRepairRule.RuleIdValue, true);
+                ModelRepairPreview ready = flow.BuildPreview();
+                Check(ready != null && ready.Status == ModelRepairStatus.Ready && p.CanExecute &&
+                      p.Phase == ModelRepairPhase.PreviewReady &&
+                      p.PreviewSourceText == "flow_vertex.obj" && p.PreviewOutputText == ready.OutputPath &&
+                      p.PreviewRulesText.Contains("删除未使用顶点：预计删除 3 个") &&
+                      p.PreviewBeforeText.Contains("检测通过") && p.PreviewTotalText.Contains("3"),
+                    "S3-UI-F: 三项规则对顶点夹具生成可执行预览");
+                Check(!File.Exists(outputPath) && env.Logging.Entries.Count == logBaseline,
+                    "S3-UI-F: 预览成功但未写入输出文件且未产生操作日志");
+
+                flow.SetRuleSelected(UnusedNormalRepairRule.RuleIdValue, false);
+                Check(!p.HasPreview && !p.CanExecute && p.Phase == ModelRepairPhase.PreviewInvalidated &&
+                      !flow.BeginExecute() && flow.CompleteExecute() == null && !File.Exists(outputPath),
+                    "S3-UI-F: 规则取消后旧预览失效且无法执行");
+                flow.SetRuleSelected(UnusedNormalRepairRule.RuleIdValue, true);
+                flow.BuildPreview();
+
+                string outputPath2 = env.OutputPath("flow_vertex_repaired2.obj");
+                picker.Handler = _ => FilePickResult.Success(new[] { outputPath2 });
+                Check(flow.ChooseOutputPath() == SavePathPickOutcome.Chosen &&
+                      !p.HasPreview && !p.CanExecute && p.Phase == ModelRepairPhase.PreviewInvalidated,
+                    "S3-UI-F: 更换输出路径后旧预览失效");
+
+                // ---------- 输出路径非法 ----------
+                string txtPath = env.OutputPath("flow_out.txt");
+                picker.Handler = _ => FilePickResult.Success(new[] { txtPath });
+                flow.ChooseOutputPath();
+                ModelRepairPreview badPathPreview = flow.BuildPreview();
+                Check(badPathPreview != null && badPathPreview.Status == ModelRepairStatus.OutputPathInvalid &&
+                      p.Phase == ModelRepairPhase.PreviewBlocked && p.StatusTone == ModelRepairTone.Error &&
+                      p.PreviewVerdictText.Contains("不可执行") && !p.CanExecute && !flow.BeginExecute() &&
+                      p.HintText.Contains(".obj") && !File.Exists(txtPath),
+                    "S3-UI-F: 输出扩展名非法时预览阻断、提示原因且不可执行");
+
+                string sameDirPath = Path.Combine(env.SourceDir, "flow_in_source.obj");
+                picker.Handler = _ => FilePickResult.Success(new[] { sameDirPath });
+                flow.ChooseOutputPath();
+                ModelRepairPreview srcDirPreview = flow.BuildPreview();
+                Check(srcDirPreview != null && srcDirPreview.Status == ModelRepairStatus.OutputPathInvalid &&
+                      !p.CanExecute && p.PreviewVerdictText.Contains("源素材所在目录") &&
+                      !File.Exists(sameDirPath),
+                    "S3-UI-F: 输出位于源目录时被拒绝且不生成文件");
+
+                File.WriteAllText(outputPath2, "existing");
+                picker.Handler = _ => FilePickResult.Success(new[] { outputPath2 });
+                flow.ChooseOutputPath();
+                ModelRepairPreview existsPreview = flow.BuildPreview();
+                Check(existsPreview != null && existsPreview.Status == ModelRepairStatus.OutputFileExists &&
+                      !p.CanExecute && p.PreviewVerdictText.Contains("已存在") &&
+                      File.ReadAllText(outputPath2) == "existing",
+                    "S3-UI-F: 输出文件已存在时不会覆盖且预览阻断");
+                File.Delete(outputPath2);
+
+                // ---------- 无需修复 / 预览失败 ----------
+                string noSource = env.CopySourceFixture("repair_no_unused.obj", "flow_no_unused.obj");
+                AssetItem noItem = env.Import(noSource);
+                flow.SelectAsset(noItem);
+                string noOut = env.OutputPath("flow_no_unused_out.obj");
+                picker.Handler = _ => FilePickResult.Success(new[] { noOut });
+                flow.ChooseOutputPath();
+                ModelRepairPreview noPreview = flow.BuildPreview();
+                Check(noPreview != null && noPreview.Status == ModelRepairStatus.NoChanges &&
+                      p.Phase == ModelRepairPhase.PreviewNoChanges && p.StatusText == "无需修复" &&
+                      !p.CanExecute && !flow.BeginExecute() && !File.Exists(noOut),
+                    "S3-UI-F: 没有可修复问题时不显示修复成功、不可执行且不生成文件");
+
+                string badSource = Path.Combine(env.SourceDir, "flow_broken.obj");
+                File.WriteAllText(badSource, "v 0 0 0\nf 1 2 99\n", new UTF8Encoding(false));
+                AssetItem badItem = env.Import(badSource);
+                flow.SelectAsset(badItem);
+                string badOut = env.OutputPath("flow_broken_out.obj");
+                picker.Handler = _ => FilePickResult.Success(new[] { badOut });
+                flow.ChooseOutputPath();
+                ModelRepairPreview brokenPreview = flow.BuildPreview();
+                Check(brokenPreview != null && brokenPreview.Status == ModelRepairStatus.ReadFailed &&
+                      p.Phase == ModelRepairPhase.PreviewBlocked && p.StatusText == "无法执行修复" &&
+                      p.PreviewVerdictText.Contains("不可执行") && p.HintText.Length > 0 &&
+                      !p.CanExecute && !File.Exists(badOut),
+                    "S3-UI-F: 模型解析失败时预览阻断并显示具体原因，不生成文件");
+
+                string modSource = env.CopySourceFixture("repair_no_unused.obj", "flow_modified.obj");
+                AssetItem modItem = env.Import(modSource);
+                flow.SelectAsset(modItem);
+                string modOut = env.OutputPath("flow_modified_out.obj");
+                picker.Handler = _ => FilePickResult.Success(new[] { modOut });
+                flow.ChooseOutputPath();
+                File.AppendAllText(modSource, "\n# modified\n");
+                ModelRepairPreview modPreview = flow.BuildPreview();
+                Check(modPreview != null && modPreview.Status == ModelRepairStatus.FileCheckFailed &&
+                      p.Phase == ModelRepairPhase.PreviewBlocked && !p.CanExecute &&
+                      p.PreviewVerdictText.Contains("不可执行") && !File.Exists(modOut),
+                    "S3-UI-F: 源文件被修改后预览复检失败且不可执行");
+                File.Delete(modSource);
+                ModelRepairPreview missingPreview = flow.BuildPreview();
+                Check(missingPreview != null && missingPreview.Status == ModelRepairStatus.FileCheckFailed &&
+                      !p.CanExecute && !File.Exists(modOut),
+                    "S3-UI-F: 源文件不存在时预览阻断");
+
+                // ---------- 执行成功（含源 MTL 保护） ----------
+                string mtlFixture = env.CopySourceFixture("repair_unused_texcoord.obj", "flow_texcoord.obj");
+                string mtlPath = Path.Combine(env.SourceDir, "repair_texcoord.mtl");
+                File.WriteAllText(mtlPath, "newmtl mat_a\nKd 0.8 0.8 0.8\n", new UTF8Encoding(false));
+                string sourceSha = ComputeRepairTestSha256(mtlFixture);
+                string mtlSha = ComputeRepairTestSha256(mtlPath);
+                AssetItem mtlItem = env.Import(mtlFixture);
+                flow.SelectAsset(mtlItem);
+                string mtlOut = env.OutputPath("flow_texcoord_repaired.obj");
+                picker.Handler = _ => FilePickResult.Success(new[] { mtlOut });
+                flow.ChooseOutputPath();
+                ModelRepairPreview mtlPreview = flow.BuildPreview();
+                Check(mtlPreview != null && mtlPreview.Status == ModelRepairStatus.Ready && p.CanExecute &&
+                      p.PreviewWarningsText.Contains("MTL"),
+                    "S3-UI-F: 含材质与 mtllib 的模型预览成功并提示写入器 MTL 规范化风险");
+
+                int logsBeforeExecute = env.Logging.Entries.Count;
+                Check(flow.BeginExecute() && p.IsExecuting && !flow.BeginExecute() && !p.CanExecute,
+                    "S3-UI-F: 执行开始后进入正在修复状态并拒绝重复点击");
+                Check(flow.ChooseOutputPath() == SavePathPickOutcome.NotAvailable && flow.BuildPreview() == null,
+                    "S3-UI-F: 正在执行时禁止选择路径与生成预览");
+                ModelRepairResult result = flow.CompleteExecute();
+                string expectedMtlOut = Path.Combine(env.OutputDir, "flow_texcoord_repaired.mtl");
+                Check(result != null && result.Success && result.Verified &&
+                      p.Phase == ModelRepairPhase.Succeeded && p.StatusText == "修复成功" &&
+                      p.StatusTone == ModelRepairTone.Ok &&
+                      p.ResultStatusText.StartsWith("修复成功") &&
+                      p.ResultOutputText.Contains(mtlOut) && p.ResultOutputText.Contains(".mtl") &&
+                      p.ResultRulesText.Contains("删除未使用纹理坐标") &&
+                      p.ResultRulesText.Contains("实际删除 3 个") && p.ResultRulesText.Contains("共删除 3 项") &&
+                      p.ResultReportsText.Contains("修复前") && p.ResultReportsText.Contains("→") &&
+                      p.ResultVerifiedText.StartsWith("是") && p.ResultFailureText == "—" &&
+                      p.ResultCleanupText.Contains("已保留") && !p.IsExecuting && !p.HasPreview &&
+                      !p.CanExecute && !flow.BeginExecute() && env.Logging.Entries.Count > logsBeforeExecute,
+                    "S3-UI-F: 修复成功展示输出路径/实际删除/前后检测对比/重新验证通过/输出保留，并写入操作日志");
+                Check(File.Exists(mtlOut) && File.Exists(expectedMtlOut),
+                    "S3-UI-F: 修复成功生成输出 OBJ 与配套 MTL");
+                Check(ComputeRepairTestSha256(mtlFixture) == sourceSha && ComputeRepairTestSha256(mtlPath) == mtlSha,
+                    "S3-UI-F: 修复成功前后源 OBJ 与源 MTL SHA-256 完全不变");
+                ModelReadResult reRead = env.CodecRegistry.Read(mtlOut);
+                ModelInspectionReport reReport = env.CodecRegistry.Inspect(mtlOut);
+                Check(reRead != null && reRead.Success && reRead.Document != null &&
+                      reReport != null && reReport.InspectionSupported && reReport.ErrorCount == 0 &&
+                      !HasIssue(reReport, "unused_texcoord", ModelIssueSeverity.Info, null),
+                    "S3-UI-F: 输出 OBJ 可重新读取且检测通过（无未使用 UV 提示）");
+                Check(flow.CompleteExecute() == null,
+                    "S3-UI-F: 无排队任务时重复完成执行返回 null 且不改变结果");
+
+                // ---------- 执行失败（冲突输出）与清理说明 ----------
+                string failSource = env.CopySourceFixture("repair_unused_vertex.obj", "flow_fail.obj");
+                string failSourceSha = ComputeRepairTestSha256(failSource);
+                AssetItem failItem = env.Import(failSource);
+                flow.SelectAsset(failItem);
+                string failOut = env.OutputPath("flow_fail_repaired.obj");
+                picker.Handler = _ => FilePickResult.Success(new[] { failOut });
+                flow.ChooseOutputPath();
+                ModelRepairPreview failPreview = flow.BuildPreview();
+                Check(failPreview != null && failPreview.CanExecute,
+                    "S3-UI-F: 准备执行失败场景预览成功");
+                File.WriteAllText(failOut, "preexisting-content");
+                Check(flow.BeginExecute(), "S3-UI-F: 执行失败场景可进入正在修复状态");
+                ModelRepairResult failedResult = flow.CompleteExecute();
+                Check(failedResult != null && !failedResult.Success &&
+                      p.Phase == ModelRepairPhase.Failed && p.StatusText == "修复失败" &&
+                      p.StatusTone == ModelRepairTone.Error &&
+                      p.ResultStatusText.StartsWith("修复失败：") && p.ResultStatusText.Contains("输出文件已存在") &&
+                      p.ResultFailureText.Contains("已存在") &&
+                      p.ResultCleanupText.Contains("未生成本次输出文件") &&
+                      p.ResultVerifiedText.StartsWith("未执行修复后验证") &&
+                      !p.StatusText.Contains("成功") && !p.CanExecute &&
+                      File.ReadAllText(failOut) == "preexisting-content" &&
+                      ComputeRepairTestSha256(failSource) == failSourceSha,
+                    "S3-UI-F: 执行期输出被占用时显示失败与具体原因、不覆盖已有文件、不伪装成功");
+                File.Delete(failOut);
+
+                // ---------- 执行排队期间切换素材 / 放弃任务 ----------
+                picker.Handler = _ => FilePickResult.Success(new[] { failOut });
+                flow.SelectAsset(failItem);
+                flow.ChooseOutputPath();
+                flow.BuildPreview();
+                Check(flow.BeginExecute(), "S3-UI-F: 排队执行准备成功（切换素材场景）");
+                string otherSource = env.CopySourceFixture("repair_no_unused.obj", "flow_other.obj");
+                AssetItem otherItem = env.Import(otherSource);
+                flow.SelectAsset(otherItem);
+                Check(!flow.HasPendingExecution && !p.IsExecuting && p.Phase == ModelRepairPhase.Idle &&
+                      p.AssetId == otherItem.Id && p.OutputPath.Length == 0 && !File.Exists(failOut),
+                    "S3-UI-F: 排队执行期间切换素材立即取消任务并重置输出路径/预览/结果");
+                Check(flow.CompleteExecute() == null && !File.Exists(failOut),
+                    "S3-UI-F: 被取消的排队任务不会写入任何文件");
+
+                flow.SelectAsset(failItem);
+                flow.ChooseOutputPath();
+                flow.BuildPreview();
+                Check(flow.BeginExecute(), "S3-UI-F: 排队执行准备成功（放弃任务场景）");
+                flow.AbortPendingExecution("页面已销毁");
+                Check(!flow.HasPendingExecution && !p.IsExecuting &&
+                      p.Phase == ModelRepairPhase.PreviewInvalidated &&
+                      p.HintText.Contains("页面已销毁") && !p.CanExecute &&
+                      !File.Exists(failOut) && flow.CompleteExecute() == null,
+                    "S3-UI-F: 放弃排队任务后恢复非执行状态且不写文件");
+
+                // ---------- 预览绑定素材 ID 与快照 ----------
+                flow.SelectAsset(otherItem);
+                string otherOut = env.OutputPath("flow_other_out.obj");
+                picker.Handler = _ => FilePickResult.Success(new[] { otherOut });
+                flow.ChooseOutputPath();
+                ModelRepairPreview crossPreview = env.Service.BuildPreview(failItem, failOut, AllObjRepairRuleIds);
+                p.SetPreview(crossPreview, AllObjRepairRuleIds);
+                Check(!p.HasPreview && !p.CanExecute && p.Phase == ModelRepairPhase.PreviewInvalidated &&
+                      p.StatusText == "预览生成失败",
+                    "S3-UI-F: 直接把其它素材的预览绑定到当前素材会被拒绝（ID+快照绑定）");
+
+                // ---------- 切换素材 / 清空列表 ----------
+                flow.SelectAsset(item);
+                picker.Handler = _ => FilePickResult.Success(new[] { outputPath });
+                flow.ChooseOutputPath();
+                flow.BuildPreview();
+                Check(p.CanExecute, "S3-UI-F: 切换素材前预览有效");
+                flow.SelectAsset(otherItem);
+                Check(!p.HasPreview && !p.CanExecute && p.OutputPath.Length == 0 &&
+                      p.Phase == ModelRepairPhase.Idle && !p.HasResult,
+                    "S3-UI-F: 切换素材后旧预览/输出路径/结果立即失效");
+                flow.SelectAsset(null);
+                Check(p.Phase == ModelRepairPhase.NoSelection && !p.HasSelection && !p.HasResult &&
+                      p.OutputPath.Length == 0 && !p.HasPreview,
+                    "S3-UI-F: 清空列表（取消选中）后清理全部状态");
+
+                // ---------- 切回模块只读复检 ----------
+                flow.SelectAsset(item);
+                picker.Handler = _ => FilePickResult.Success(new[] { outputPath });
+                flow.ChooseOutputPath();
+                flow.BuildPreview();
+                Check(p.CanExecute, "S3-UI-F: 模块切换前预览有效");
+                flow.OnSourceFileRecheck(true, null);
+                Check(p.HasPreview && p.CanExecute && p.Phase == ModelRepairPhase.PreviewReady,
+                    "S3-UI-F: 切回模块复检通过时保留原预览（不重复生成）");
+                flow.OnSourceFileRecheck(false, "文件大小已变化");
+                Check(!p.HasPreview && !p.CanExecute && p.Phase == ModelRepairPhase.PreviewInvalidated &&
+                      p.HintText.Contains("文件大小已变化") &&
+                      !File.Exists(outputPath),
+                    "S3-UI-F: 切回模块复检失败时旧预览失效并说明原因");
+
+                // ---------- 预览参数（取消后保持原路径/预览） ----------
+                picker.Handler = _ => FilePickResult.Success(new[] { outputPath });
+                flow.ChooseOutputPath();
+                flow.BuildPreview();
+                Check(p.CanExecute, "S3-UI-F: 取消对话框场景前预览有效");
+                picker.Handler = _ => FilePickResult.Cancelled();
+                int callBefore = picker.CallCount;
+                SavePathPickOutcome cancelAfterPreview = flow.ChooseOutputPath();
+                Check(cancelAfterPreview == SavePathPickOutcome.Cancelled && picker.CallCount == callBefore + 1 &&
+                      p.HasPreview && p.CanExecute && p.OutputPath == outputPath &&
+                      p.Phase == ModelRepairPhase.PreviewReady && !File.Exists(outputPath),
+                    "S3-UI-F: 已有有效预览时打开对话框后取消保持原预览与路径且不执行修复");
+            }
+        }
+
+        private static int CountClickableHandlers(Button button)
+        {
+            if (button == null)
+            {
+                return -1;
+            }
+
+            try
+            {
+                Clickable clickable = button.clickable;
+                if (clickable == null)
+                {
+                    return 0;
+                }
+
+                System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance |
+                                                       System.Reflection.BindingFlags.NonPublic |
+                                                       System.Reflection.BindingFlags.Public;
+                foreach (System.Reflection.FieldInfo field in typeof(Clickable).GetFields(flags))
+                {
+                    if (field.FieldType == typeof(Action))
+                    {
+                        Action handler = field.GetValue(clickable) as Action;
+                        return handler == null ? 0 : handler.GetInvocationList().Length;
+                    }
+                }
+
+                return -1;
+            }
+            catch (Exception)
+            {
+                return -1;
+            }
+        }
+
+        private static void TestModelPageRepairUiWiring()
+        {
+            VisualTreeAsset template = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>("Assets/UI/UXML/Modules/ModelPage.uxml");
+            Check(template != null, "S3-UI-C: 模型页 UXML 模板可加载");
+            if (template == null)
+            {
+                return;
+            }
+
+            var logging = new LoggingService();
+            using (var importService = new AssetImportService(
+                       logging,
+                       new StubFilePicker(_ => FilePickResult.Cancelled()),
+                       AssetInfoReaderRegistry.CreateDefault()))
+            {
+                var recheck = new AssetFileRecheckService();
+                var gate = new AssetTaskGate(logging, recheck);
+                var codecs = new ModelCodecRegistry();
+                codecs.Register(new ObjModelCodec());
+                var inspection = new ModelInspectionService(logging, gate, recheck, codecs);
+                var repair = new ModelRepairService(logging, gate, recheck, codecs, ModelRepairRuleRegistry.CreateDefault());
+                var savePicker = new StubFileSavePicker(_ => FilePickResult.Cancelled());
+                ModelPageController controller = null;
+                try
+                {
+                    controller = new ModelPageController(
+                        template,
+                        logging,
+                        importService,
+                        gate,
+                        inspection,
+                        repair,
+                        savePicker,
+                        recheck);
+                    controller.Initialize();
+                    VisualElement root = controller.Root;
+                    Button choose = root.Q<Button>("btn-repair-choose-output");
+                    Button preview = root.Q<Button>("btn-repair-preview");
+                    Button execute = root.Q<Button>("btn-repair-execute");
+                    Toggle vertexToggle = root.Q<Toggle>("repair-rule-vertices");
+                    Toggle uvToggle = root.Q<Toggle>("repair-rule-texcoords");
+                    Toggle normalToggle = root.Q<Toggle>("repair-rule-normals");
+                    Check(choose != null && preview != null && execute != null &&
+                          vertexToggle != null && uvToggle != null && normalToggle != null,
+                        "S3-UI-C: 模型页修复卡片控件（规则复选框/选择路径/预览/执行）全部存在");
+                    Check(!choose.enabledSelf && !preview.enabledSelf && !execute.enabledSelf &&
+                          !vertexToggle.enabledSelf && !uvToggle.enabledSelf && !normalToggle.enabledSelf,
+                        "S3-UI-C: 未选择模型时所有修复操作与规则控件均禁用");
+                    Check(vertexToggle.value && uvToggle.value && normalToggle.value,
+                        "S3-UI-C: 三项规则复选框默认全部勾选");
+                    Check(root.Q<Label>("repair-status").text == "未选择模型" &&
+                          root.Q<Label>("repair-result-status").text == "尚未执行修复" &&
+                          root.Q<Label>("repair-output-path").text == "尚未选择输出路径" &&
+                          root.Q<Label>("repair-preview-total").text == "—" &&
+                          root.Q<Label>("repair-hint").text.Contains("OBJ"),
+                        "S3-UI-C: 修复卡片初始文案为空状态且提示明确");
+
+                    int beforeChoose = CountClickableHandlers(choose);
+                    int beforePreview = CountClickableHandlers(preview);
+                    int beforeExecute = CountClickableHandlers(execute);
+                    Check(beforeChoose >= 1 && beforePreview >= 1 && beforeExecute >= 1,
+                        "S3-UI-C: 初始化后修复按钮已订阅点击处理器");
+
+                    controller.Dispose();
+                    controller.Dispose();
+                    Check(CountClickableHandlers(choose) == 0 &&
+                          CountClickableHandlers(preview) == 0 &&
+                          CountClickableHandlers(execute) == 0,
+                        "S3-UI-C: Dispose 后修复按钮点击处理器全部退订且重复 Dispose 安全");
+                    controller = null;
+                }
+                finally
+                {
+                    if (controller != null)
+                    {
+                        controller.Dispose();
+                    }
+                }
+            }
         }
 
         private static bool HasIssue(ModelInspectionReport report, string code, ModelIssueSeverity severity, string location)

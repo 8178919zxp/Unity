@@ -4,6 +4,8 @@ using AssetRepairTool.AssetData;
 using AssetRepairTool.Core;
 using AssetRepairTool.Logging;
 using AssetRepairTool.Model;
+using AssetRepairTool.Platform;
+using AssetRepairTool.Recheck;
 using AssetRepairTool.Services;
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -22,8 +24,16 @@ namespace AssetRepairTool.Modules
         private const string StateErrorClass = "inspect-state--error";
         private const string StateMutedClass = "inspect-state--muted";
 
+        private const string RepairStateMutedClass = "repair-state--muted";
+        private const string RepairStateInfoClass = "repair-state--info";
+        private const string RepairStateOkClass = "repair-state--ok";
+        private const string RepairStateWarnClass = "repair-state--warn";
+        private const string RepairStateErrorClass = "repair-state--error";
+
         private readonly ModelInspectionService _inspection;
         private readonly ModelInspectionPresenter _presenter = new ModelInspectionPresenter();
+        private readonly ModelRepairFlow _repairFlow;
+        private readonly IFileRecheckService _recheckService;
 
         private readonly Button _inspectButton;
         private readonly Button _filterAllButton;
@@ -47,19 +57,55 @@ namespace AssetRepairTool.Modules
         private readonly VisualElement _issueListHost;
         private readonly ListView _issueList;
 
+        // 自动修复区域控件
+        private readonly Toggle _ruleVertexToggle;
+        private readonly Toggle _ruleTexCoordToggle;
+        private readonly Toggle _ruleNormalToggle;
+        private readonly Button _chooseOutputButton;
+        private readonly Button _previewButton;
+        private readonly Button _executeButton;
+        private readonly Label _repairModelNameLabel;
+        private readonly Label _repairStatusLabel;
+        private readonly Label _repairHintLabel;
+        private readonly Label _repairOutputPathLabel;
+        private readonly Label _repairOutputErrorLabel;
+        private readonly Label _repairActionNoteLabel;
+        private readonly Label _previewSourceLabel;
+        private readonly Label _previewOutputLabel;
+        private readonly Label _previewBeforeLabel;
+        private readonly Label _previewTotalLabel;
+        private readonly Label _previewVerdictLabel;
+        private readonly Label _previewRulesLabel;
+        private readonly Label _previewWarningsLabel;
+        private readonly Label _resultStatusLabel;
+        private readonly Label _resultOutputLabel;
+        private readonly Label _resultRulesLabel;
+        private readonly Label _resultReportsLabel;
+        private readonly Label _resultVerifiedLabel;
+        private readonly Label _resultReasonLabel;
+        private readonly Label _resultCleanupLabel;
+
         private bool _uiWired;
         private bool _inspecting;
         private bool _disposed;
+        private int _repairExecutionToken;
 
         public ModelPageController(
             VisualTreeAsset template,
             LoggingService logging,
             AssetImportService importService,
             AssetTaskGate taskGate,
-            ModelInspectionService inspectionService)
+            ModelInspectionService inspectionService,
+            ModelRepairService repairService,
+            IFileSavePicker savePicker,
+            IFileRecheckService recheckService)
             : base(ModuleType.Model3D, "3D 模型", "3D 模型处理", template, logging, importService, taskGate)
         {
             _inspection = inspectionService ?? throw new ArgumentNullException(nameof(inspectionService));
+            _repairFlow = new ModelRepairFlow(
+                repairService ?? throw new ArgumentNullException(nameof(repairService)),
+                savePicker ?? throw new ArgumentNullException(nameof(savePicker)));
+            _recheckService = recheckService ?? throw new ArgumentNullException(nameof(recheckService));
 
             _inspectButton = Root.Q<Button>("btn-inspect-model");
             _filterAllButton = Root.Q<Button>("btn-filter-all");
@@ -110,7 +156,67 @@ namespace AssetRepairTool.Modules
                 _issueListHost.Add(_issueList);
             }
 
+            // 自动修复区域控件（缺少节点时记录错误但不阻止页面其余部分工作）。
+            _ruleVertexToggle = Root.Q<Toggle>("repair-rule-vertices");
+            _ruleTexCoordToggle = Root.Q<Toggle>("repair-rule-texcoords");
+            _ruleNormalToggle = Root.Q<Toggle>("repair-rule-normals");
+            _chooseOutputButton = Root.Q<Button>("btn-repair-choose-output");
+            _previewButton = Root.Q<Button>("btn-repair-preview");
+            _executeButton = Root.Q<Button>("btn-repair-execute");
+            _repairModelNameLabel = Root.Q<Label>("repair-model-name");
+            _repairStatusLabel = Root.Q<Label>("repair-status");
+            _repairHintLabel = Root.Q<Label>("repair-hint");
+            _repairOutputPathLabel = Root.Q<Label>("repair-output-path");
+            _repairOutputErrorLabel = Root.Q<Label>("repair-output-error");
+            _repairActionNoteLabel = Root.Q<Label>("repair-action-note");
+            _previewSourceLabel = Root.Q<Label>("repair-preview-source");
+            _previewOutputLabel = Root.Q<Label>("repair-preview-output");
+            _previewBeforeLabel = Root.Q<Label>("repair-preview-before");
+            _previewTotalLabel = Root.Q<Label>("repair-preview-total");
+            _previewVerdictLabel = Root.Q<Label>("repair-preview-verdict");
+            _previewRulesLabel = Root.Q<Label>("repair-preview-rules");
+            _previewWarningsLabel = Root.Q<Label>("repair-preview-warnings");
+            _resultStatusLabel = Root.Q<Label>("repair-result-status");
+            _resultOutputLabel = Root.Q<Label>("repair-result-output");
+            _resultRulesLabel = Root.Q<Label>("repair-result-rules");
+            _resultReportsLabel = Root.Q<Label>("repair-result-reports");
+            _resultVerifiedLabel = Root.Q<Label>("repair-result-verified");
+            _resultReasonLabel = Root.Q<Label>("repair-result-reason");
+            _resultCleanupLabel = Root.Q<Label>("repair-result-cleanup");
+
+            if (_ruleVertexToggle == null || _ruleTexCoordToggle == null || _ruleNormalToggle == null ||
+                _chooseOutputButton == null || _previewButton == null || _executeButton == null ||
+                _repairModelNameLabel == null || _repairStatusLabel == null || _repairHintLabel == null ||
+                _repairOutputPathLabel == null || _repairOutputErrorLabel == null || _repairActionNoteLabel == null ||
+                _previewSourceLabel == null || _previewOutputLabel == null || _previewBeforeLabel == null ||
+                _previewTotalLabel == null || _previewVerdictLabel == null || _previewRulesLabel == null ||
+                _previewWarningsLabel == null || _resultStatusLabel == null || _resultOutputLabel == null ||
+                _resultRulesLabel == null || _resultReportsLabel == null || _resultVerifiedLabel == null ||
+                _resultReasonLabel == null || _resultCleanupLabel == null)
+            {
+                Debug.LogError("[ModelPageController] 模型页模板缺少自动修复节点（btn-repair-* / repair-*）。");
+            }
+
+            // 规则默认三项全选（与 Presenter 默认状态一致，不触发变更事件）。
+            ModelRepairPresenter repairPresenter = _repairFlow.Presenter;
+            if (_ruleVertexToggle != null)
+            {
+                _ruleVertexToggle.SetValueWithoutNotify(repairPresenter.IsRuleSelected(UnusedVertexRepairRule.RuleIdValue));
+            }
+
+            if (_ruleTexCoordToggle != null)
+            {
+                _ruleTexCoordToggle.SetValueWithoutNotify(repairPresenter.IsRuleSelected(UnusedTexCoordRepairRule.RuleIdValue));
+            }
+
+            if (_ruleNormalToggle != null)
+            {
+                _ruleNormalToggle.SetValueWithoutNotify(repairPresenter.IsRuleSelected(UnusedNormalRepairRule.RuleIdValue));
+            }
+
             _presenter.SetNoSelection();
+            _repairFlow.SelectAsset(null);
+            RefreshRepairPanel();
         }
 
         protected override string ImportItemLabel => "模型文件";
@@ -149,8 +255,39 @@ namespace AssetRepairTool.Modules
                 _filterInfoButton.clicked += OnFilterInfoClicked;
             }
 
+            if (_ruleVertexToggle != null)
+            {
+                _ruleVertexToggle.RegisterValueChangedCallback(OnRuleVertexChanged);
+            }
+
+            if (_ruleTexCoordToggle != null)
+            {
+                _ruleTexCoordToggle.RegisterValueChangedCallback(OnRuleTexCoordChanged);
+            }
+
+            if (_ruleNormalToggle != null)
+            {
+                _ruleNormalToggle.RegisterValueChangedCallback(OnRuleNormalChanged);
+            }
+
+            if (_chooseOutputButton != null)
+            {
+                _chooseOutputButton.clicked += OnChooseOutputClicked;
+            }
+
+            if (_previewButton != null)
+            {
+                _previewButton.clicked += OnPreviewClicked;
+            }
+
+            if (_executeButton != null)
+            {
+                _executeButton.clicked += OnExecuteClicked;
+            }
+
             _presenter.SetNoSelection();
             RefreshInspectionPanel();
+            RefreshRepairPanel();
         }
 
         protected override void UpdateDetail(AssetItem item)
@@ -176,8 +313,8 @@ namespace AssetRepairTool.Modules
             SetText(
                 "detail-structure",
                 string.Equals(item.Extension, ".obj", StringComparison.OrdinalIgnoreCase)
-                    ? "支持 OBJ 只读检测（不修改源文件）"
-                    : "暂不支持语义检测（当前仅支持 OBJ）");
+                    ? "支持 OBJ 只读检测与自动修复（输出另存新文件，不修改源文件）"
+                    : "暂不支持语义检测与自动修复（当前仅支持 OBJ）");
         }
 
         /// <summary>
@@ -202,11 +339,28 @@ namespace AssetRepairTool.Modules
                 }
 
                 RefreshInspectionPanel();
+
+                // 修复区与选中素材保持一致；选中项未变时保留已有预览/结果，不做重置。
+                if (!_repairFlow.Presenter.HasSelection ||
+                    !string.Equals(_repairFlow.Presenter.AssetId, SelectedItem.Id, StringComparison.Ordinal))
+                {
+                    InvalidateScheduledRepair();
+                    _repairFlow.SelectAsset(SelectedItem);
+                }
+
+                RefreshRepairPanel();
             }
-            else if (_presenter.HasSelection)
+            else
             {
-                _presenter.SetNoSelection();
-                RefreshInspectionPanel();
+                if (_presenter.HasSelection)
+                {
+                    _presenter.SetNoSelection();
+                    RefreshInspectionPanel();
+                }
+
+                InvalidateScheduledRepair();
+                _repairFlow.SelectAsset(null);
+                RefreshRepairPanel();
             }
         }
 
@@ -220,6 +374,10 @@ namespace AssetRepairTool.Modules
             {
                 return;
             }
+
+            InvalidateScheduledRepair();
+            _repairFlow.SelectAsset(item);
+            RefreshRepairPanel();
 
             if (item == null)
             {
@@ -244,6 +402,36 @@ namespace AssetRepairTool.Modules
             ModelInspectionEntry entry = _inspection.RevalidateSelection(SelectedItem);
             _presenter.SetSelection(entry, SelectedItem.FileName);
             RefreshInspectionPanel();
+
+            // 修复区：文件状态复检失败时使旧预览失效（不重新执行完整修复预览），保留历史结果记录。
+            FileRecheckResult recheck;
+            try
+            {
+                recheck = SelectedItem.FileSnapshot != null
+                    ? _recheckService.Recheck(SelectedItem.FileSnapshot)
+                    : null;
+            }
+            catch (Exception ex)
+            {
+                recheck = null;
+                _repairFlow.OnSourceFileRecheck(false, $"复检文件状态时发生异常：{ex.GetType().Name}: {ex.Message}");
+                RefreshRepairPanel();
+                return;
+            }
+
+            if (recheck == null || !recheck.IsValid)
+            {
+                string message = recheck != null && !string.IsNullOrWhiteSpace(recheck.Message)
+                    ? recheck.Message
+                    : "未记录导入时的文件状态快照，无法确认源文件状态。";
+                _repairFlow.OnSourceFileRecheck(false, message);
+            }
+            else
+            {
+                _repairFlow.OnSourceFileRecheck(true, null);
+            }
+
+            RefreshRepairPanel();
         }
 
         private void OnInspectClicked()
@@ -584,6 +772,273 @@ namespace AssetRepairTool.Modules
             }
         }
 
+        // ------------------------------------------------------------------ 自动修复区域事件与渲染
+
+        private void OnRuleVertexChanged(ChangeEvent<bool> evt)
+        {
+            OnRuleToggled(UnusedVertexRepairRule.RuleIdValue, evt.newValue);
+        }
+
+        private void OnRuleTexCoordChanged(ChangeEvent<bool> evt)
+        {
+            OnRuleToggled(UnusedTexCoordRepairRule.RuleIdValue, evt.newValue);
+        }
+
+        private void OnRuleNormalChanged(ChangeEvent<bool> evt)
+        {
+            OnRuleToggled(UnusedNormalRepairRule.RuleIdValue, evt.newValue);
+        }
+
+        private void OnRuleToggled(string ruleId, bool selected)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            // Presenter 在规则确实变化时使旧预览/结果失效；无论是否变化都重新同步控件状态。
+            _repairFlow.SetRuleSelected(ruleId, selected);
+            RefreshRepairPanel();
+        }
+
+        private void OnChooseOutputClicked()
+        {
+            if (_disposed || _repairFlow.Presenter.IsExecuting || _repairFlow.HasPendingExecution)
+            {
+                return;
+            }
+
+            SavePathPickOutcome outcome = _repairFlow.ChooseOutputPath();
+            if (outcome == SavePathPickOutcome.Cancelled)
+            {
+                // 用户取消：不改状态、不写日志、不执行修复。
+                return;
+            }
+
+            RefreshRepairPanel();
+        }
+
+        private void OnPreviewClicked()
+        {
+            if (_disposed || _repairFlow.Presenter.IsExecuting || _repairFlow.HasPendingExecution)
+            {
+                return;
+            }
+
+            // 预览只读：由服务层复检/读取/检测并校验路径，不写文件、不写操作日志。
+            _repairFlow.BuildPreview();
+            RefreshRepairPanel();
+        }
+
+        private void OnExecuteClicked()
+        {
+            if (_disposed || _repairFlow.Presenter.IsExecuting || _repairFlow.HasPendingExecution)
+            {
+                return;
+            }
+
+            if (!_repairFlow.BeginExecute())
+            {
+                RefreshRepairPanel();
+                return;
+            }
+
+            // 先切换为“正在修复…”并禁用按钮，再延迟一帧同步执行，确保状态可见且防重复点击。
+            int token = ++_repairExecutionToken;
+            RefreshRepairPanel();
+            Root.schedule.Execute(() => RunScheduledRepair(token));
+        }
+
+        private void RunScheduledRepair(int token)
+        {
+            if (_disposed || token != _repairExecutionToken)
+            {
+                return;
+            }
+
+            try
+            {
+                _repairFlow.CompleteExecute();
+            }
+            catch (Exception ex)
+            {
+                _repairFlow.Presenter.SetExecutionException(
+                    $"修复执行发生异常：{ex.GetType().Name}: {ex.Message}",
+                    _repairFlow.Presenter.OutputPath);
+            }
+
+            if (_disposed)
+            {
+                return;
+            }
+
+            // 修复结束后只读复检当前模型的检测报告（源文件未变时保持原报告，若被外部修改则标记失效）。
+            if (SelectedItem != null)
+            {
+                ModelInspectionEntry entry = _inspection.RevalidateSelection(SelectedItem);
+                _presenter.SetSelection(entry, SelectedItem.FileName);
+                RefreshInspectionPanel();
+            }
+
+            RefreshRepairPanel();
+        }
+
+        private void InvalidateScheduledRepair()
+        {
+            _repairExecutionToken++;
+            _repairFlow.AbortPendingExecution("所选素材或页面状态已变化，本次修复未执行。");
+        }
+
+        private void RefreshRepairPanel()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            ModelRepairPresenter presenter = _repairFlow.Presenter;
+            bool interacting = !presenter.IsExecuting && !_repairFlow.HasPendingExecution;
+
+            if (_repairModelNameLabel != null)
+            {
+                _repairModelNameLabel.text = presenter.ModelName;
+                _repairModelNameLabel.tooltip = SelectedItem != null ? SelectedItem.FullPath : string.Empty;
+            }
+
+            if (_repairStatusLabel != null)
+            {
+                _repairStatusLabel.text = presenter.StatusText;
+                _repairStatusLabel.tooltip = presenter.StatusText;
+                ApplyRepairTone(_repairStatusLabel, presenter.StatusTone);
+            }
+
+            SetRepairText(_repairHintLabel, presenter.HintText);
+
+            if (_ruleVertexToggle != null)
+            {
+                _ruleVertexToggle.SetValueWithoutNotify(presenter.IsRuleSelected(UnusedVertexRepairRule.RuleIdValue));
+                _ruleVertexToggle.SetEnabled(presenter.IsSupportedSelection && interacting);
+            }
+
+            if (_ruleTexCoordToggle != null)
+            {
+                _ruleTexCoordToggle.SetValueWithoutNotify(presenter.IsRuleSelected(UnusedTexCoordRepairRule.RuleIdValue));
+                _ruleTexCoordToggle.SetEnabled(presenter.IsSupportedSelection && interacting);
+            }
+
+            if (_ruleNormalToggle != null)
+            {
+                _ruleNormalToggle.SetValueWithoutNotify(presenter.IsRuleSelected(UnusedNormalRepairRule.RuleIdValue));
+                _ruleNormalToggle.SetEnabled(presenter.IsSupportedSelection && interacting);
+            }
+
+            if (_repairOutputPathLabel != null)
+            {
+                _repairOutputPathLabel.text = presenter.HasOutputPath ? presenter.OutputPath : "尚未选择输出路径";
+                _repairOutputPathLabel.tooltip = presenter.HasOutputPath ? presenter.OutputPath : string.Empty;
+            }
+
+            if (_repairOutputErrorLabel != null)
+            {
+                string outputError = presenter.OutputErrorText;
+                bool hasOutputError = !string.Equals(outputError, "—", StringComparison.Ordinal);
+                _repairOutputErrorLabel.text = hasOutputError ? outputError : string.Empty;
+                _repairOutputErrorLabel.tooltip = hasOutputError ? outputError : string.Empty;
+            }
+
+            if (_repairActionNoteLabel != null)
+            {
+                _repairActionNoteLabel.text = presenter.IsExecuting || _repairFlow.HasPendingExecution
+                    ? "正在修复并重新检测，请稍候…"
+                    : "预览只读；确认预览有效后才能执行修复，执行时会重新复检并重建预览。";
+            }
+
+            if (_chooseOutputButton != null)
+            {
+                _chooseOutputButton.SetEnabled(presenter.CanChooseOutput && interacting);
+            }
+
+            if (_previewButton != null)
+            {
+                _previewButton.SetEnabled(presenter.CanBuildPreview && interacting);
+            }
+
+            if (_executeButton != null)
+            {
+                _executeButton.text = presenter.IsExecuting || _repairFlow.HasPendingExecution ? "正在修复…" : "执行修复";
+                _executeButton.SetEnabled(presenter.CanExecute && interacting);
+            }
+
+            SetRepairText(_previewSourceLabel, presenter.PreviewSourceText);
+            SetRepairText(_previewOutputLabel, presenter.PreviewOutputText);
+            SetRepairText(_previewBeforeLabel, presenter.PreviewBeforeText);
+            SetRepairText(_previewTotalLabel, presenter.PreviewTotalText);
+            SetRepairText(_previewVerdictLabel, presenter.PreviewVerdictText);
+            SetRepairText(_previewRulesLabel, presenter.PreviewRulesText);
+            SetRepairText(_previewWarningsLabel, presenter.PreviewWarningsText);
+
+            SetRepairText(_resultStatusLabel, presenter.ResultStatusText);
+            SetRepairText(_resultOutputLabel, presenter.ResultOutputText);
+            SetRepairText(_resultRulesLabel, presenter.ResultRulesText);
+            SetRepairText(_resultReportsLabel, presenter.ResultReportsText);
+            SetRepairText(_resultVerifiedLabel, presenter.ResultVerifiedText);
+            SetRepairText(_resultReasonLabel, presenter.ResultFailureText);
+            SetRepairText(_resultCleanupLabel, presenter.ResultCleanupText);
+
+            if (_resultStatusLabel != null)
+            {
+                string text = presenter.ResultStatusText;
+                bool ok = text.StartsWith("修复成功", StringComparison.Ordinal);
+                bool failed = text.StartsWith("修复失败", StringComparison.Ordinal);
+                _resultStatusLabel.EnableInClassList("repair-result--ok", ok);
+                _resultStatusLabel.EnableInClassList("repair-result--error", failed);
+            }
+        }
+
+        private static void SetRepairText(Label label, string text)
+        {
+            if (label == null)
+            {
+                return;
+            }
+
+            label.text = string.IsNullOrEmpty(text) ? "—" : text;
+            label.tooltip = text ?? string.Empty;
+        }
+
+        private static void ApplyRepairTone(Label label, ModelRepairTone tone)
+        {
+            if (label == null)
+            {
+                return;
+            }
+
+            label.RemoveFromClassList(RepairStateMutedClass);
+            label.RemoveFromClassList(RepairStateInfoClass);
+            label.RemoveFromClassList(RepairStateOkClass);
+            label.RemoveFromClassList(RepairStateWarnClass);
+            label.RemoveFromClassList(RepairStateErrorClass);
+
+            switch (tone)
+            {
+                case ModelRepairTone.Ok:
+                    label.AddToClassList(RepairStateOkClass);
+                    break;
+                case ModelRepairTone.Info:
+                    label.AddToClassList(RepairStateInfoClass);
+                    break;
+                case ModelRepairTone.Warn:
+                    label.AddToClassList(RepairStateWarnClass);
+                    break;
+                case ModelRepairTone.Error:
+                    label.AddToClassList(RepairStateErrorClass);
+                    break;
+                default:
+                    label.AddToClassList(RepairStateMutedClass);
+                    break;
+            }
+        }
+
         public override void Dispose()
         {
             if (_disposed)
@@ -592,6 +1047,10 @@ namespace AssetRepairTool.Modules
             }
 
             _disposed = true;
+            _repairExecutionToken++;
+            _repairFlow.AbortPendingExecution("程序正在关闭，本次修复未执行。");
+            _repairFlow.SelectAsset(null);
+
             if (_uiWired)
             {
                 if (_inspectButton != null)
@@ -617,6 +1076,36 @@ namespace AssetRepairTool.Modules
                 if (_filterInfoButton != null)
                 {
                     _filterInfoButton.clicked -= OnFilterInfoClicked;
+                }
+
+                if (_ruleVertexToggle != null)
+                {
+                    _ruleVertexToggle.UnregisterValueChangedCallback(OnRuleVertexChanged);
+                }
+
+                if (_ruleTexCoordToggle != null)
+                {
+                    _ruleTexCoordToggle.UnregisterValueChangedCallback(OnRuleTexCoordChanged);
+                }
+
+                if (_ruleNormalToggle != null)
+                {
+                    _ruleNormalToggle.UnregisterValueChangedCallback(OnRuleNormalChanged);
+                }
+
+                if (_chooseOutputButton != null)
+                {
+                    _chooseOutputButton.clicked -= OnChooseOutputClicked;
+                }
+
+                if (_previewButton != null)
+                {
+                    _previewButton.clicked -= OnPreviewClicked;
+                }
+
+                if (_executeButton != null)
+                {
+                    _executeButton.clicked -= OnExecuteClicked;
                 }
 
                 _uiWired = false;
