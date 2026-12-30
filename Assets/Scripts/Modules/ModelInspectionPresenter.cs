@@ -61,6 +61,9 @@ namespace AssetRepairTool.Modules
         /// <summary>当前筛选条件下的问题列表（只读）。</summary>
         public IReadOnlyList<ModelInspectionIssue> FilteredIssues => _filtered;
 
+        /// <summary>供列表控件绑定的筛选后问题集合（只读视图；调用方不得修改）。</summary>
+        public System.Collections.IList FilteredIssueItems => _filtered.AsReadOnly();
+
         /// <summary>当前筛选条件下的问题数量。</summary>
         public int FilteredIssueCount => _filtered.Count;
 

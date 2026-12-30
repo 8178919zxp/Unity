@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using AssetRepairTool.Core;
 using AssetRepairTool.Import;
 using AssetRepairTool.Logging;
+using AssetRepairTool.Model;
 using AssetRepairTool.Modules;
 using AssetRepairTool.Platform;
 using AssetRepairTool.Recheck;
@@ -32,6 +33,7 @@ namespace AssetRepairTool.UI
         private LoggingService _logging;
         private AssetImportService _assetService;
         private AssetTaskGate _taskGate;
+        private ModelInspectionService _modelInspectionService;
         private NavigationBar _navigation;
         private LogPanelView _logPanel;
         private TopMenuBar _topMenuBar;
@@ -95,7 +97,17 @@ namespace AssetRepairTool.UI
                 _logging,
                 FilePickerFactory.Create(),
                 AssetInfoReaderRegistry.CreateDefault());
-            _taskGate = new AssetTaskGate(_logging, new AssetFileRecheckService());
+            var recheckService = new AssetFileRecheckService();
+            _taskGate = new AssetTaskGate(_logging, recheckService);
+
+            // 模型域组合根：创建编解码器注册表并注册当前唯一已实现的 OBJ 编解码器（只读检测/写入由编解码器自行声明）。
+            var modelCodecRegistry = new ModelCodecRegistry();
+            modelCodecRegistry.Register(new ObjModelCodec());
+            _modelInspectionService = new ModelInspectionService(
+                _logging,
+                _taskGate,
+                recheckService,
+                modelCodecRegistry);
 
             // 2. 日志面板：订阅日志服务事件，负责日志的显示、滚动和清空。
             var logPanelElement = root.Q<VisualElement>("log-panel");
@@ -140,7 +152,7 @@ namespace AssetRepairTool.UI
 
         private void CreatePages()
         {
-            RegisterPage(new ModelPageController(_modelPageTemplate, _logging, _assetService, _taskGate));
+            RegisterPage(new ModelPageController(_modelPageTemplate, _logging, _assetService, _taskGate, _modelInspectionService));
             RegisterPage(new AudioPageController(_audioPageTemplate, _logging, _assetService, _taskGate));
             RegisterPage(new ImagePageController(_imagePageTemplate, _logging, _assetService, _taskGate));
             RegisterPage(new SkyboxPageController(_skyboxPageTemplate, _logging, _assetService, _taskGate));

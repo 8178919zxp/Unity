@@ -227,6 +227,15 @@ namespace AssetRepairTool.Modules
 
             ListView.SetItems(items);
             ListView.SetSelected(SelectedItem != null ? SelectedItem.Id : null);
+            OnItemsRefreshed(items);
+        }
+
+        /// <summary>
+        /// 列表刷新完成后的扩展钩子（默认空实现）。
+        /// 模型页用于清理已被移除/清空素材的检测报告记录；不改变基类原有行为。
+        /// </summary>
+        protected virtual void OnItemsRefreshed(IReadOnlyList<AssetItem> items)
+        {
         }
 
         protected void SelectItem(AssetItem item)

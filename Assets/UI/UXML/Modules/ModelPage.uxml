@@ -4,7 +4,7 @@
             <ui:VisualElement class="page-header">
                 <ui:VisualElement class="page-header__titles">
                     <ui:Label text="3D 模型处理" class="page-title" />
-                    <ui:Label text="管理 3D 模型及其动画资源；当前阶段仅读取本地文件的基础信息，不解析模型结构。" class="page-subtitle" />
+                    <ui:Label text="管理 3D 模型及其动画资源；当前支持 OBJ 只读检测，修复与导出将在后续阶段实现。" class="page-subtitle" />
                 </ui:VisualElement>
                 <ui:VisualElement class="page-header__actions">
                     <ui:Label text="只读导入" class="phase-chip" />
@@ -20,7 +20,7 @@
                         <ui:Button name="btn-clear-list" text="清空列表" class="btn btn--ghost btn--small" />
                     </ui:VisualElement>
                     <ui:VisualElement class="format-hint">
-                        <ui:Label text="支持格式：.fbx · .obj · .glb · .dae —— 仅读取文件基础信息，不解析模型结构" class="format-hint__text" />
+                        <ui:Label text="支持格式：.fbx · .obj · .glb · .dae —— 仅读取文件基础信息；语义检测当前仅支持 OBJ（只读）" class="format-hint__text" />
                     </ui:VisualElement>
                     <ui:VisualElement class="table-head">
                         <ui:Label text="文件名" class="table-head__cell table-head__cell--name" />
@@ -71,7 +71,72 @@
                         </ui:VisualElement>
                     </ui:VisualElement>
                     <ui:VisualElement class="note-box">
-                        <ui:Label text="本阶段仅读取文件基础信息；模型结构解析与修复将在后续阶段实现。" class="note-box__text" />
+                        <ui:Label text="当前支持 OBJ 只读检测：检测只读取文件并生成报告，不会修改源文件；修复与导出将在后续阶段实现。" class="note-box__text" />
+                    </ui:VisualElement>
+                </ui:VisualElement>
+            </ui:VisualElement>
+
+            <ui:VisualElement name="inspection-card" class="card card--inspection">
+                <ui:VisualElement class="card__header inspect-header">
+                    <ui:Label text="模型检测报告" class="card__title" />
+                    <ui:Label name="inspect-model-name" text="未选择模型" class="card__meta inspect-model-name" />
+                    <ui:Button name="btn-inspect-model" text="检测模型" class="btn btn--primary btn--small inspect-button" />
+                </ui:VisualElement>
+                <ui:VisualElement class="inspect-topline">
+                    <ui:Label name="inspect-status" text="尚未检测" class="inspect-status inspect-state--muted" />
+                    <ui:Label name="inspect-message" text="请在左侧文件列表中选择一个模型文件。" class="inspect-message" />
+                </ui:VisualElement>
+                <ui:VisualElement class="inspect-summary">
+                    <ui:VisualElement class="inspect-count inspect-count--error">
+                        <ui:Label text="Error" class="inspect-count__label" />
+                        <ui:Label name="inspect-error-count" text="0" class="inspect-count__value inspect-count__value--error" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="inspect-count inspect-count--warning">
+                        <ui:Label text="Warning" class="inspect-count__label" />
+                        <ui:Label name="inspect-warning-count" text="0" class="inspect-count__value inspect-count__value--warning" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="inspect-count inspect-count--info">
+                        <ui:Label text="Info" class="inspect-count__label" />
+                        <ui:Label name="inspect-info-count" text="0" class="inspect-count__value inspect-count__value--info" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="inspect-conclusion">
+                        <ui:Label text="检测结论" class="inspect-conclusion__label" />
+                        <ui:Label name="inspect-conclusion" text="尚未检测" class="inspect-conclusion__value inspect-state--muted" />
+                    </ui:VisualElement>
+                </ui:VisualElement>
+                <ui:VisualElement class="inspect-toolbar">
+                    <ui:Label text="筛选" class="inspect-toolbar__label" />
+                    <ui:Button name="btn-filter-all" text="全部" class="inspect-filter inspect-filter--active" />
+                    <ui:Button name="btn-filter-error" text="Error" class="inspect-filter" />
+                    <ui:Button name="btn-filter-warning" text="Warning" class="inspect-filter" />
+                    <ui:Button name="btn-filter-info" text="Info" class="inspect-filter" />
+                    <ui:Label name="inspect-filter-count" text="当前筛选：全部 · 0 条" class="inspect-filter-count" />
+                </ui:VisualElement>
+                <ui:VisualElement class="inspect-body">
+                    <ui:VisualElement class="inspect-list-panel">
+                        <ui:VisualElement name="inspect-list-host" class="inspect-list-host" />
+                        <ui:VisualElement name="inspect-empty" class="inspect-empty">
+                            <ui:Label name="inspect-empty-text" text="请先在左侧文件列表中选择一个模型文件，再点击“检测模型”。" class="inspect-empty__text" />
+                        </ui:VisualElement>
+                    </ui:VisualElement>
+                    <ui:VisualElement class="inspect-detail">
+                        <ui:Label text="问题详情" class="inspect-detail__title" />
+                        <ui:VisualElement class="inspect-detail__row">
+                            <ui:Label text="等级" class="inspect-detail__key" />
+                            <ui:Label name="inspect-detail-severity" text="—" class="inspect-detail__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="inspect-detail__row">
+                            <ui:Label text="问题代码" class="inspect-detail__key" />
+                            <ui:Label name="inspect-detail-code" text="—" class="inspect-detail__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="inspect-detail__row">
+                            <ui:Label text="位置" class="inspect-detail__key" />
+                            <ui:Label name="inspect-detail-location" text="—" class="inspect-detail__value" />
+                        </ui:VisualElement>
+                        <ui:Label text="问题描述" class="inspect-detail__sublabel" />
+                        <ui:ScrollView class="inspect-detail__scroll">
+                            <ui:Label name="inspect-detail-message" text="请选择一条问题查看详情。" class="inspect-detail__message" />
+                        </ui:ScrollView>
                     </ui:VisualElement>
                 </ui:VisualElement>
             </ui:VisualElement>
@@ -82,11 +147,6 @@
                     <ui:Label name="action-status" text="任务前自动复检原文件 · 当前为界面占位，不会修改任何文件" class="card__meta action-status" />
                 </ui:VisualElement>
                 <ui:VisualElement class="action-row">
-                    <ui:VisualElement class="action-item">
-                        <ui:Label text="模型完整性检测" class="action-item__name" />
-                        <ui:Label text="检查网格、法线与材质引用是否缺失。" class="action-item__desc" />
-                        <ui:Button text="检测模型完整性" class="btn btn--secondary js-placeholder-action" />
-                    </ui:VisualElement>
                     <ui:VisualElement class="action-item">
                         <ui:Label text="材质与贴图路径修复" class="action-item__name" />
                         <ui:Label text="修复丢失的材质引用与贴图路径。" class="action-item__desc" />
