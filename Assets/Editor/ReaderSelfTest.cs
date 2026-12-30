@@ -100,6 +100,13 @@ namespace AssetRepairTool.EditorTools
                 TestModelRepairPresenter();
                 TestModelRepairFlow();
                 TestModelPageRepairUiWiring();
+                TestObjMtlReader();
+                TestObjWriteTransaction();
+                TestS3Batch1ServiceMtlVerification();
+                TestS3Batch1SnapshotAndSourceProtection();
+                TestS3Batch1TextureRejectionAndPathSafety();
+                TestS3Batch1CleanupIdentity();
+                TestS3Batch1ResultPresentation();
 
                 Check(changedModules.Contains(ModuleType.Model3D), "Model3D 列表变更事件应被触发");
                 Check(changedModules.Contains(ModuleType.Audio), "Audio 列表变更事件应被触发");
@@ -2000,7 +2007,7 @@ namespace AssetRepairTool.EditorTools
                       cMtlText.Contains("Kd 0.25 0.5 0.75"),
                     "S2-W: 配套 MTL 应按材质顺序写出 newmtl 与 Kd");
 
-                // ---------- 纹理引用：不导出但明确报告限制，不复制纹理 ----------
+                // ---------- 纹理引用：写入器不导出纹理，必须硬拒绝且不产生任何文件（P2-06 行为收紧） ----------
                 string texDir = Path.Combine(tempRoot, "texture");
                 Directory.CreateDirectory(texDir);
                 var texDoc = NewSimpleObjDocument(codec.Capabilities, out ModelMesh texMesh);
@@ -2010,14 +2017,35 @@ namespace AssetRepairTool.EditorTools
                 texDoc.Textures.Add(new ModelTexture { Name = "diffuse", Path = "textures/wood.png" });
                 string texOut = Path.Combine(texDir, "wood.obj");
                 ModelWriteResult texWrite = codec.Write(texDoc, texOut, ModelWriteOptions.Default);
-                string texMtlPath = Path.Combine(texDir, "wood.mtl");
-                string texMtlText = File.Exists(texMtlPath) ? File.ReadAllText(texMtlPath, Encoding.UTF8) : string.Empty;
-                string texObjText = File.Exists(texOut) ? File.ReadAllText(texOut, Encoding.UTF8) : string.Empty;
-                Check(texWrite.Success && texWrite.Message.Contains("纹理") && texWrite.Message.Contains("未导出") &&
-                      File.Exists(texOut) && File.Exists(texMtlPath) &&
-                      !texObjText.Contains("map_Kd") && !texMtlText.Contains("map_") &&
-                      !Directory.Exists(Path.Combine(texDir, "textures")) && Directory.GetFiles(texDir).Length == 2,
-                    "S2-W: 纹理引用不导出时应明确报告限制，不写 map_Kd、不复制纹理文件且不残留临时文件");
+                Check(!texWrite.Success && texWrite.ErrorCode == ModelErrorCode.InvalidData &&
+                      texWrite.Message.Contains("纹理") && texWrite.Message.Contains("拒绝导出") &&
+                      !File.Exists(texOut) && !File.Exists(Path.Combine(texDir, "wood.mtl")) &&
+                      Directory.GetFiles(texDir).Length == 0,
+                    "S2-W: 含纹理引用的文档必须被写入器硬拒绝（InvalidData），不生成 OBJ/MTL/临时文件，不静默丢失纹理");
+
+                // 仅纹理列表非空（材质未引用）也必须拒绝；仅 DiffuseTextureIndex>=0（纹理列表为空）同样拒绝。
+                var texListOnlyDoc = NewSimpleObjDocument(codec.Capabilities, out ModelMesh texListMesh);
+                texListMesh.Faces.Clear();
+                texListMesh.Faces.Add(new ModelFace(new[] { 0, 1, 2 }, null, null, 0));
+                texListOnlyDoc.Materials.Add(new ModelMaterial { Name = "wood", DiffuseTextureIndex = -1 });
+                texListOnlyDoc.Textures.Add(new ModelTexture { Name = "unused_tex", Path = "textures/unused.png" });
+                string texListOut = Path.Combine(texDir, "listonly.obj");
+                ModelWriteResult texListWrite = codec.Write(texListOnlyDoc, texListOut, ModelWriteOptions.Default);
+                Check(!texListWrite.Success && texListWrite.ErrorCode == ModelErrorCode.InvalidData &&
+                      texListWrite.Message.Contains("纹理") && !File.Exists(texListOut) &&
+                      Directory.GetFiles(texDir).Length == 0,
+                    "S2-W: 仅含纹理列表（无材质引用）的文档也必须被写入器拒绝，不生成任何文件");
+
+                var texIndexOnlyDoc = NewSimpleObjDocument(codec.Capabilities, out ModelMesh texIndexMesh);
+                texIndexMesh.Faces.Clear();
+                texIndexMesh.Faces.Add(new ModelFace(new[] { 0, 1, 2 }, null, null, 0));
+                texIndexOnlyDoc.Materials.Add(new ModelMaterial { Name = "wood", DiffuseTextureIndex = 0 });
+                string texIndexOut = Path.Combine(texDir, "indexonly.obj");
+                ModelWriteResult texIndexWrite = codec.Write(texIndexOnlyDoc, texIndexOut, ModelWriteOptions.Default);
+                Check(!texIndexWrite.Success && texIndexWrite.ErrorCode == ModelErrorCode.InvalidData &&
+                      texIndexWrite.Message.Contains("纹理") && !File.Exists(texIndexOut) &&
+                      Directory.GetFiles(texDir).Length == 0,
+                    "S2-W: 材质 DiffuseTextureIndex>=0（即使纹理列表为空）也必须被写入器拒绝，不生成任何文件");
 
                 // ---------- 仅 mtllib 引用、无材质：不得写 mtllib，也不生成 MTL ----------
                 string refsDir = Path.Combine(tempRoot, "refs");
@@ -5101,6 +5129,1177 @@ namespace AssetRepairTool.EditorTools
                       result.CleanupAttempted && !result.CleanupSucceeded &&
                       result.FailureReason.Contains("清理输出文件失败") && fileLeftBeforeCleanup,
                     "S3-S: 校验失败且输出文件被占用无法清理时应明确记录清理失败与残留文件");
+            }
+        }
+
+        // ================================================================== 第四阶段 S3 审查整改第一批：文件完整性与事务安全
+
+        private sealed class FakeObjFileSystem : IObjFileSystem
+        {
+            public readonly Dictionary<string, byte[]> Files = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+            public Func<string, string, Exception> MoveHook;
+            public Func<string, Exception> DeleteHook;
+            public Action<string, string> AfterMove;
+
+            public void AddFile(string path, string text)
+            {
+                Files[path] = Encoding.UTF8.GetBytes(text ?? string.Empty);
+            }
+
+            public string GetText(string path)
+            {
+                return Files.TryGetValue(path, out byte[] bytes) ? Encoding.UTF8.GetString(bytes) : null;
+            }
+
+            public bool FileExists(string path)
+            {
+                return Files.ContainsKey(path);
+            }
+
+            public long GetFileLength(string path)
+            {
+                return Files[path].Length;
+            }
+
+            public string ComputeSha256(string path)
+            {
+                using (SHA256 sha = SHA256.Create())
+                {
+                    byte[] hash = sha.ComputeHash(Files[path]);
+                    var builder = new StringBuilder(hash.Length * 2);
+                    for (int i = 0; i < hash.Length; i++)
+                    {
+                        builder.Append(hash[i].ToString("x2", CultureInfo.InvariantCulture));
+                    }
+
+                    return builder.ToString();
+                }
+            }
+
+            public void MoveFile(string sourcePath, string destinationPath)
+            {
+                Exception hookError = MoveHook != null ? MoveHook(sourcePath, destinationPath) : null;
+                if (hookError != null)
+                {
+                    throw hookError;
+                }
+
+                if (!Files.ContainsKey(sourcePath))
+                {
+                    throw new FileNotFoundException("源文件不存在", sourcePath);
+                }
+
+                if (Files.ContainsKey(destinationPath))
+                {
+                    throw new IOException("目标文件已存在：" + destinationPath);
+                }
+
+                Files[destinationPath] = Files[sourcePath];
+                Files.Remove(sourcePath);
+                AfterMove?.Invoke(sourcePath, destinationPath);
+            }
+
+            public void DeleteFile(string path)
+            {
+                Exception hookError = DeleteHook != null ? DeleteHook(path) : null;
+                if (hookError != null)
+                {
+                    throw hookError;
+                }
+
+                if (!Files.ContainsKey(path))
+                {
+                    throw new FileNotFoundException("文件不存在", path);
+                }
+
+                Files.Remove(path);
+            }
+        }
+
+        private sealed class TamperWriteObjCodec : IModelCodec
+        {
+            private readonly ObjModelCodec _inner = new ObjModelCodec();
+
+            public Action<string> AfterWrite { get; set; }
+            public Action<string> BeforeWrite { get; set; }
+            public int WriteCalls { get; private set; }
+
+            public string FormatId => _inner.FormatId;
+            public IReadOnlyList<string> Extensions => _inner.Extensions;
+            public ModelCapabilities Capabilities => _inner.Capabilities;
+
+            public bool CanRead(string extension) => _inner.CanRead(extension);
+            public bool CanWrite(string extension) => _inner.CanWrite(extension);
+            public ModelReadResult Read(string fullPath) => _inner.Read(fullPath);
+            public ModelInspectionReport Inspect(string fullPath) => _inner.Inspect(fullPath);
+
+            public ModelWriteResult Write(ModelDocument document, string outputPath, ModelWriteOptions options)
+            {
+                WriteCalls++;
+                BeforeWrite?.Invoke(outputPath);
+                ModelWriteResult result = _inner.Write(document, outputPath, options);
+                if (result != null && result.Success)
+                {
+                    AfterWrite?.Invoke(outputPath);
+                }
+
+                return result;
+            }
+        }
+
+        private static string WriteUtf8(string path, string text)
+        {
+            File.WriteAllText(path, text, new UTF8Encoding(false));
+            return path;
+        }
+
+        private static string NewMaterialSourceFixture(RepairTestEnv env, string name, string mtlName, string mtlContent)
+        {
+            string sourcePath = env.CopySourceFixture("repair_all_three_polygons.obj", name);
+            string mtlPath = Path.Combine(env.SourceDir, mtlName);
+            File.WriteAllText(mtlPath, mtlContent, new UTF8Encoding(false));
+            return sourcePath;
+        }
+
+        private static void ConfigureTamperCodec(RepairTestEnv env, TamperWriteObjCodec codec)
+        {
+            env.CodecRegistry = new ModelCodecRegistry();
+            env.CodecRegistry.Register(codec);
+            env.Service = new ModelRepairService(env.Logging, env.Gate, env.Recheck, env.CodecRegistry, env.RuleRegistry);
+        }
+
+        private static bool PathListContains(IReadOnlyList<string> paths, string expected)
+        {
+            if (paths == null || expected == null)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < paths.Count; i++)
+            {
+                if (string.Equals(paths[i], expected, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool TryCreateJunction(string linkPath, string targetPath)
+        {
+            try
+            {
+                var psi = new System.Diagnostics.ProcessStartInfo(
+                    "cmd.exe",
+                    "/c mklink /J \"" + linkPath + "\" \"" + targetPath + "\"")
+                {
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                using (var process = System.Diagnostics.Process.Start(psi))
+                {
+                    if (process == null)
+                    {
+                        return false;
+                    }
+
+                    process.WaitForExit(15000);
+                    return process.ExitCode == 0 && Directory.Exists(linkPath);
+                }
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private static void TryDeleteJunction(string linkPath)
+        {
+            try
+            {
+                if (Directory.Exists(linkPath))
+                {
+                    Directory.Delete(linkPath, false);
+                }
+            }
+            catch (Exception)
+            {
+                // 清理失败不影响断言。
+            }
+        }
+
+        private static void TestObjMtlReader()
+        {
+            // 正常解析：顺序、名称（含中文）、Kd 精确往返、CRLF、可选 BOM。
+            string crlfText = "\uFEFF# 注释\nnewmtl mat_a\nKd 0.25 0.5 0.75\n\nnewmtl 材质B\r\nKd 1 0 0\r\n# 尾注释\n";
+            ObjMtlReadResult ok = ObjMtlReader.ParseText(crlfText, "mem.mtl");
+            Check(ok.Success && ok.Document != null && ok.Document.Materials.Count == 2 &&
+                  ok.Document.Materials[0].Name == "mat_a" &&
+                  ok.Document.Materials[0].DiffuseColor.X == 0.25f && ok.Document.Materials[0].DiffuseColor.Y == 0.5f &&
+                  ok.Document.Materials[0].DiffuseColor.Z == 0.75f &&
+                  ok.Document.Materials[1].Name == "材质B" &&
+                  ok.Document.Materials[1].DiffuseColor.X == 1f && ok.Document.Materials[1].DiffuseColor.Y == 0f &&
+                  ok.Document.Materials[1].DiffuseColor.Z == 0f,
+                "S3-B1-MTL: 最小 MTL 读取器应严格解析 newmtl/Kd，保留顺序、中文名称与精确浮点数值");
+
+            string[] rejected =
+            {
+                "newmtl a\nKd 1 0 0\nmap_Kd wood.png\n",
+                "newmtl a\nKd 1 0 0\nKs 0 0 0\n",
+                "newmtl a\nKd 1 0 0\nillum 2\n",
+                "newmtl a\nKd 1 0 0\nNs 10\n",
+                "newmtl a\nKd 1 0 0\nunknown 1\n",
+                "newmtl a\nKd 1 0 0 # 行内注释\n",
+                "newmtl a\nKd 1 0 0\nnewmtl a\nKd 0 1 0\n",
+                "newmtl a\nKd 1 0 0\nKd 0 1 0\n",
+                "Kd 1 0 0\nnewmtl a\n",
+                "newmtl a\nnewmtl b\nKd 1 0 0\n",
+                "newmtl a\n",
+                "newmtl a\nKd 1 0\n",
+                "newmtl a\nKd 1 0 0 0\n",
+                "newmtl a\nKd NaN 0 0\n",
+                "newmtl a\nKd Infinity 0 0\n",
+                "newmtl a\nKd 1,5 0 0\n",
+                "newmtl a\nKd 1 2 3\nnewmtl a b\n",
+                "newmtl a b\nKd 1 0 0\n",
+                "newmtl\nKd 1 0 0\n",
+                "",
+                "# 只有注释\n\n",
+                "Kd 1 0 0\n"
+            };
+            for (int i = 0; i < rejected.Length; i++)
+            {
+                ObjMtlReadResult bad = ObjMtlReader.ParseText(rejected[i], "mem.mtl");
+                Check(!bad.Success && bad.Document == null && !string.IsNullOrEmpty(bad.Message),
+                    "S3-B1-MTL: 非法/不支持 MTL 输入应被严格拒绝（用例 #" + i + "：" + rejected[i].Replace("\n", "\\n") + "）");
+            }
+
+            using (var env = new RepairTestEnv())
+            {
+                string dir = Path.Combine(env.Root, "mtl-read");
+                Directory.CreateDirectory(dir);
+                ObjMtlReadResult missing = ObjMtlReader.Read(Path.Combine(dir, "none.mtl"));
+                ObjMtlReadResult isDir = ObjMtlReader.Read(dir);
+                string emptyPath = Path.Combine(dir, "empty.mtl");
+                File.WriteAllBytes(emptyPath, Array.Empty<byte>());
+                ObjMtlReadResult empty = ObjMtlReader.Read(emptyPath);
+                string badUtf8Path = Path.Combine(dir, "badutf8.mtl");
+                File.WriteAllBytes(badUtf8Path, new byte[] { (byte)'n', (byte)'e', (byte)'w', (byte)'m', (byte)'t', (byte)'l', (byte)' ', 0xC3, 0x28, (byte)'\n' });
+                ObjMtlReadResult badUtf8 = ObjMtlReader.Read(badUtf8Path);
+                string hugePath = Path.Combine(dir, "huge.mtl");
+                File.WriteAllBytes(hugePath, new byte[ObjMtlReader.MaxFileSizeBytes + 16]);
+                ObjMtlReadResult huge = ObjMtlReader.Read(hugePath);
+                string validPath = WriteUtf8(Path.Combine(dir, "ok.mtl"), "newmtl only\nKd 0.1 0.2 0.3\n");
+                ObjMtlReadResult valid = ObjMtlReader.Read(validPath);
+
+                Check(!missing.Success && missing.ErrorCode == "mtl_not_found" && !isDir.Success &&
+                      !empty.Success && empty.ErrorCode == "mtl_empty" &&
+                      !badUtf8.Success && badUtf8.ErrorCode == "mtl_invalid_encoding" &&
+                      !huge.Success && huge.ErrorCode == "mtl_limit_exceeded" &&
+                      valid.Success && valid.Document.Materials.Count == 1 && valid.Document.Materials[0].Name == "only",
+                    "S3-B1-MTL: 文件级校验应区分缺失/目录/空文件/非法 UTF-8/超限并能读取真实 MTL 文件");
+            }
+        }
+
+        private static void TestObjWriteTransaction()
+        {
+            const string t1 = @"C:\out\.a.obj.tmpobj";
+            const string t2 = @"C:\out\.a.mtl.tmpmtl";
+            const string f1 = @"C:\out\a.obj";
+            const string f2 = @"C:\out\a.mtl";
+
+            // 1) 正常提交
+            {
+                var fs = new FakeObjFileSystem();
+                fs.AddFile(t1, "OBJ");
+                fs.AddFile(t2, "MTL");
+                var tx = new ObjFileCommitTransaction(fs);
+                ObjCommitOutcome outcome = tx.Commit(new[] { new ObjCommitTarget(t2, f2), new ObjCommitTarget(t1, f1) }, false, new[] { t1, t2 });
+                Check(outcome.Success && outcome.ErrorCode == ModelErrorCode.None && !outcome.RollbackAttempted &&
+                      outcome.RollbackSucceeded && outcome.OriginalFilesRestored && outcome.ResidualPaths.Count == 0 &&
+                      fs.GetText(f1) == "OBJ" && fs.GetText(f2) == "MTL" && !fs.FileExists(t1) && !fs.FileExists(t2),
+                    "S3-B1-TX: 正常提交应移动临时文件到最终路径并清理临时文件、无残留");
+            }
+
+            // 2) 目标已存在且不允许覆盖：不改动任何文件、清理临时文件
+            {
+                var fs = new FakeObjFileSystem();
+                fs.AddFile(t1, "NEW_OBJ");
+                fs.AddFile(f2, "EXISTING_MTL");
+                var tx = new ObjFileCommitTransaction(fs);
+                ObjCommitOutcome outcome = tx.Commit(new[] { new ObjCommitTarget(t2, f2), new ObjCommitTarget(t1, f1) }, false, new[] { t1 });
+                Check(!outcome.Success && outcome.ErrorCode == ModelErrorCode.OutputFileExists &&
+                      !outcome.RollbackAttempted && outcome.RollbackSucceeded && outcome.ResidualPaths.Count == 0 &&
+                      fs.GetText(f2) == "EXISTING_MTL" && !fs.FileExists(f1) && !fs.FileExists(t1),
+                    "S3-B1-TX: 已存在目标且不允许覆盖应返回 OutputFileExists，不覆盖原文件并清理临时文件");
+            }
+
+            // 3) 第二个文件提交失败 → 回滚已提交的第一个文件，无残留
+            {
+                var fs = new FakeObjFileSystem();
+                fs.AddFile(t1, "OBJ");
+                fs.AddFile(t2, "MTL");
+                fs.MoveHook = (src, dst) => dst == f1 ? new IOException("模拟 OBJ 提交失败") : null;
+                var tx = new ObjFileCommitTransaction(fs);
+                ObjCommitOutcome outcome = tx.Commit(new[] { new ObjCommitTarget(t2, f2), new ObjCommitTarget(t1, f1) }, false, new[] { t1, t2 });
+                Check(!outcome.Success && outcome.ErrorCode == ModelErrorCode.IoError &&
+                      outcome.RollbackAttempted && outcome.RollbackSucceeded && outcome.OriginalFilesRestored &&
+                      outcome.ResidualPaths.Count == 0 && outcome.Message.Contains("模拟 OBJ 提交失败") &&
+                      !fs.FileExists(f1) && !fs.FileExists(f2) && !fs.FileExists(t1) && !fs.FileExists(t2) &&
+                      outcome.TransactionDetail.Contains("") == true,
+                    "S3-B1-TX: MTL 提交成功但 OBJ 提交失败时必须回滚删除 MTL 并清理临时文件、不留下半成品");
+            }
+
+            // 4) 回滚删除前校验身份：已提交文件被外部替换 → 不删除，记录残留并报告回滚失败
+            {
+                var fs = new FakeObjFileSystem();
+                fs.AddFile(t1, "OBJ");
+                fs.AddFile(t2, "MTL");
+                fs.MoveHook = (src, dst) => dst == f1 ? new IOException("模拟 OBJ 提交失败") : null;
+                fs.AfterMove = (src, dst) =>
+                {
+                    if (dst == f2)
+                    {
+                        fs.AddFile(f2, "EXTERNAL_REPLACEMENT");
+                    }
+                };
+                var tx = new ObjFileCommitTransaction(fs);
+                ObjCommitOutcome outcome = tx.Commit(new[] { new ObjCommitTarget(t2, f2), new ObjCommitTarget(t1, f1) }, false, new[] { t1, t2 });
+                Check(!outcome.Success && outcome.RollbackAttempted && !outcome.RollbackSucceeded &&
+                      outcome.ResidualPaths.Count == 1 && outcome.ResidualPaths[0] == f2 &&
+                      fs.GetText(f2) == "EXTERNAL_REPLACEMENT" &&
+                      outcome.TransactionDetail.Contains("外部修改或替换") && outcome.TransactionDetail.Contains("未删除"),
+                    "S3-B1-TX: 回滚删除前必须校验文件身份，被外部替换的文件不得删除并记录为残留、报告回滚失败");
+            }
+
+            // 5) 回滚删除失败（IO 异常）→ 结构化为残留并报告失败
+            {
+                var fs = new FakeObjFileSystem();
+                fs.AddFile(t1, "OBJ");
+                fs.AddFile(t2, "MTL");
+                fs.MoveHook = (src, dst) => dst == f1 ? new IOException("模拟 OBJ 提交失败") : null;
+                fs.DeleteHook = path => path == f2 ? new IOException("模拟删除被占用") : null;
+                var tx = new ObjFileCommitTransaction(fs);
+                ObjCommitOutcome outcome = tx.Commit(new[] { new ObjCommitTarget(t2, f2), new ObjCommitTarget(t1, f1) }, false, new[] { t1, t2 });
+                Check(!outcome.Success && outcome.RollbackAttempted && !outcome.RollbackSucceeded &&
+                      PathListContains(outcome.ResidualPaths, f2) && fs.FileExists(f2) &&
+                      outcome.TransactionDetail.Contains("模拟删除被占用"),
+                    "S3-B1-TX: 回滚删除失败不得静默，必须记录残留路径与失败原因");
+            }
+
+            // 6) 覆盖模式：备份→提交失败→删除已提交并恢复备份（原文件内容恢复）
+            {
+                var fs = new FakeObjFileSystem();
+                fs.AddFile(t1, "NEW_OBJ");
+                fs.AddFile(t2, "NEW_MTL");
+                fs.AddFile(f1, "OLD_OBJ");
+                fs.AddFile(f2, "OLD_MTL");
+                fs.MoveHook = (src, dst) =>
+                {
+                    if (dst == f1 && src == t1)
+                    {
+                        return new IOException("模拟 OBJ 提交失败");
+                    }
+
+                    return null;
+                };
+                var tx = new ObjFileCommitTransaction(fs);
+                ObjCommitOutcome outcome = tx.Commit(new[] { new ObjCommitTarget(t2, f2), new ObjCommitTarget(t1, f1) }, true, new[] { t1, t2 });
+                Check(!outcome.Success && outcome.RollbackAttempted && outcome.RollbackSucceeded &&
+                      outcome.OriginalFilesRestored && outcome.ResidualPaths.Count == 0 &&
+                      fs.GetText(f1) == "OLD_OBJ" && fs.GetText(f2) == "OLD_MTL" &&
+                      !fs.FileExists(t1) && !fs.FileExists(t2) && fs.Files.Count == 2,
+                    "S3-B1-TX: 覆盖模式失败回滚应删除已提交文件并恢复原文件（备份），不残留临时/备份文件");
+            }
+
+            // 7) 覆盖模式：备份恢复失败 → 报告原文件未恢复并保留备份路径
+            {
+                var fs = new FakeObjFileSystem();
+                fs.AddFile(t1, "NEW_OBJ");
+                fs.AddFile(t2, "NEW_MTL");
+                fs.AddFile(f1, "OLD_OBJ");
+                fs.AddFile(f2, "OLD_MTL");
+                fs.MoveHook = (src, dst) =>
+                {
+                    if (dst == f1 && !src.StartsWith(f1 + ".bak-", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return new IOException("模拟 OBJ 提交失败");
+                    }
+
+                    if (dst == f1 && src.StartsWith(f1 + ".bak-", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return new IOException("模拟备份恢复失败");
+                    }
+
+                    return null;
+                };
+                var tx = new ObjFileCommitTransaction(fs);
+                ObjCommitOutcome outcome = tx.Commit(new[] { new ObjCommitTarget(t2, f2), new ObjCommitTarget(t1, f1) }, true, new[] { t1, t2 });
+                bool hasBackupResidual = false;
+                for (int i = 0; i < outcome.ResidualPaths.Count; i++)
+                {
+                    if (outcome.ResidualPaths[i].StartsWith(f1 + ".bak-", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasBackupResidual = true;
+                    }
+                }
+
+                Check(!outcome.Success && outcome.RollbackAttempted && !outcome.RollbackSucceeded &&
+                      !outcome.OriginalFilesRestored && hasBackupResidual &&
+                      outcome.TransactionDetail.Contains("模拟备份恢复失败") &&
+                      fs.GetText(f2) == "OLD_MTL",
+                    "S3-B1-TX: 备份恢复失败必须报告原文件未恢复并记录备份残留路径，其他原文件仍应恢复");
+            }
+
+            // 8) 覆盖模式成功：删除备份；备份删除失败 → 成功但记录残留
+            {
+                var fs = new FakeObjFileSystem();
+                fs.AddFile(t1, "NEW_OBJ");
+                fs.AddFile(t2, "NEW_MTL");
+                fs.AddFile(f1, "OLD_OBJ");
+                fs.AddFile(f2, "OLD_MTL");
+                var tx = new ObjFileCommitTransaction(fs);
+                ObjCommitOutcome ok = tx.Commit(new[] { new ObjCommitTarget(t2, f2), new ObjCommitTarget(t1, f1) }, true, new[] { t1, t2 });
+                Check(ok.Success && ok.ResidualPaths.Count == 0 && fs.GetText(f1) == "NEW_OBJ" &&
+                      fs.GetText(f2) == "NEW_MTL" && fs.Files.Count == 2,
+                    "S3-B1-TX: 覆盖模式提交成功应保留新文件并删除备份文件");
+
+                var fs2 = new FakeObjFileSystem();
+                fs2.AddFile(t1, "NEW_OBJ");
+                fs2.AddFile(t2, "NEW_MTL");
+                fs2.AddFile(f1, "OLD_OBJ");
+                fs2.AddFile(f2, "OLD_MTL");
+                fs2.DeleteHook = path => path.StartsWith(f1 + ".bak-", StringComparison.OrdinalIgnoreCase)
+                    ? new IOException("模拟备份删除失败")
+                    : null;
+                var tx2 = new ObjFileCommitTransaction(fs2);
+                ObjCommitOutcome ok2 = tx2.Commit(new[] { new ObjCommitTarget(t2, f2), new ObjCommitTarget(t1, f1) }, true, new[] { t1, t2 });
+                bool backupResidual = false;
+                for (int i = 0; i < ok2.ResidualPaths.Count; i++)
+                {
+                    if (ok2.ResidualPaths[i].StartsWith(f1 + ".bak-", StringComparison.OrdinalIgnoreCase))
+                    {
+                        backupResidual = true;
+                    }
+                }
+
+                Check(ok2.Success && backupResidual && ok2.TransactionDetail.Contains("删除备份文件失败"),
+                    "S3-B1-TX: 提交成功但备份删除失败时应保留成功状态并如实记录备份残留与原因");
+            }
+
+            // 9) 清理本次创建的临时文件：删除失败记入残留
+            {
+                var fs = new FakeObjFileSystem();
+                fs.AddFile(t1, "A");
+                fs.AddFile(t2, "B");
+                fs.DeleteHook = path => path == t2 ? new IOException("模拟临时文件被占用") : null;
+                var tx = new ObjFileCommitTransaction(fs);
+                ObjCleanupReport report = tx.CleanupCreatedFiles(new[] { t1, t2 });
+                Check(!report.AllDeleted && report.ResidualPaths.Count == 1 && report.ResidualPaths[0] == t2 &&
+                      !fs.FileExists(t1) && fs.FileExists(t2) && report.Detail.Contains("模拟临时文件被占用"),
+                    "S3-B1-TX: 清理临时文件失败必须记录残留路径与原因，不静默吞掉");
+            }
+
+            // 10) 提交失败后临时文件清理失败 → 回滚标记失败并记录残留
+            {
+                var fs = new FakeObjFileSystem();
+                fs.AddFile(t1, "OBJ");
+                fs.AddFile(t2, "MTL");
+                fs.MoveHook = (src, dst) => dst == f1 ? new IOException("模拟 OBJ 提交失败") : null;
+                fs.DeleteHook = path => path == t1 ? new IOException("模拟临时文件清理失败") : null;
+                var tx = new ObjFileCommitTransaction(fs);
+                ObjCommitOutcome outcome = tx.Commit(new[] { new ObjCommitTarget(t2, f2), new ObjCommitTarget(t1, f1) }, false, new[] { t1, t2 });
+                Check(!outcome.Success && outcome.RollbackAttempted && !outcome.RollbackSucceeded &&
+                      outcome.ResidualPaths.Count == 1 && outcome.ResidualPaths[0] == t1 &&
+                      fs.FileExists(t1) && !fs.FileExists(t2) &&
+                      outcome.TransactionDetail.Contains("模拟临时文件清理失败"),
+                    "S3-B1-TX: 提交失败且临时文件清理失败时必须记录残留并报告回滚未完全成功");
+            }
+        }
+
+        private static void TestS3Batch1ServiceMtlVerification()
+        {
+            const string sourceMtlContent = "newmtl mat_a\nKd 0.8 0.8 0.8\nnewmtl mat_b\nKd 0.2 0.3 0.4\n";
+
+            // 0) 基线：未篡改时成功，MTL 校验通过，源文件与源 MTL 不变
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = NewMaterialSourceFixture(env, "mtl_base.obj", "repair_all.mtl", sourceMtlContent);
+                string sourceMtl = Path.Combine(env.SourceDir, "repair_all.mtl");
+                AssetItem item = env.Import(sourcePath);
+                string objHash = ComputeRepairTestSha256(sourcePath);
+                string mtlHash = ComputeRepairTestSha256(sourceMtl);
+                var codec = new TamperWriteObjCodec();
+                ConfigureTamperCodec(env, codec);
+                string outputPath = env.OutputPath("mtl_base_out.obj");
+
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(result.Success && result.Verified && result.ResidualPaths.Count == 0 &&
+                      result.TransactionDetail == string.Empty && result.Summary.Contains("配套材质库") &&
+                      result.Summary.Contains("已校验通过") &&
+                      File.Exists(outputPath) && File.Exists(Path.ChangeExtension(outputPath, ".mtl")) &&
+                      ComputeRepairTestSha256(sourcePath) == objHash &&
+                      ComputeRepairTestSha256(sourceMtl) == mtlHash,
+                    "S3-B1-MTL: 正常修复应同时校验输出 OBJ 与配套 MTL 并保持源 OBJ/源 MTL 不变");
+            }
+
+            // 1..6) 输出 OBJ/MTL 各类篡改 → 必须 VerificationFailed 且清理本次输出
+            var tamperCases = new (string Name, string ExpectReason, Action<string, string> Tamper, bool ExpectObjDeleted, bool ExpectMtlDeleted)[]
+            {
+                ("mtl_deleted", "配套 MTL 文件不存在", (outPath, _) => File.Delete(Path.ChangeExtension(outPath, ".mtl")), true, true),
+                ("mtl_wrong_name", "名称不一致", (outPath, _) => WriteUtf8(Path.ChangeExtension(outPath, ".mtl"), "newmtl wrong_a\nKd 0.8 0.8 0.8\nnewmtl wrong_b\nKd 0.8 0.8 0.8\n"), true, true),
+                ("mtl_unsupported_directive", "map_Kd", (outPath, _) =>
+                {
+                    string mtl = Path.ChangeExtension(outPath, ".mtl");
+                    File.AppendAllText(mtl, "map_Kd wood.png\n", new UTF8Encoding(false));
+                }, true, true),
+                ("mtl_kd_tampered", "Kd 数值不一致", (outPath, _) =>
+                {
+                    string mtl = Path.ChangeExtension(outPath, ".mtl");
+                    string[] lines = File.ReadAllLines(mtl, Encoding.UTF8);
+                    for (int li = 0; li < lines.Length; li++)
+                    {
+                        if (lines[li].StartsWith("Kd ", StringComparison.Ordinal))
+                        {
+                            string[] parts = lines[li].Split(' ');
+                            parts[3] = "0.9";
+                            lines[li] = string.Join(" ", parts);
+                            break;
+                        }
+                    }
+
+                    File.WriteAllLines(mtl, lines, new UTF8Encoding(false));
+                }, true, true),
+                ("obj_mtllib_other", "mtllib 引用", (outPath, _) =>
+                {
+                    string text = File.ReadAllText(outPath, Encoding.UTF8);
+                    string expectedRef = "mtllib " + Path.GetFileNameWithoutExtension(outPath) + ".mtl";
+                    File.WriteAllText(outPath, text.Replace(expectedRef, "mtllib other.mtl"), new UTF8Encoding(false));
+                }, true, true),
+                ("obj_extra_usemtl", "材质数量", (outPath, _) =>
+                {
+                    File.AppendAllText(outPath, "usemtl ghost\n", new UTF8Encoding(false));
+                }, true, true)
+            };
+
+            for (int i = 0; i < tamperCases.Length; i++)
+            {
+                var tc = tamperCases[i];
+                using (var env = new RepairTestEnv())
+                {
+                    string sourcePath = NewMaterialSourceFixture(env, tc.Name + ".obj", "repair_all.mtl", sourceMtlContent);
+                    string sourceMtl = Path.Combine(env.SourceDir, "repair_all.mtl");
+                    AssetItem item = env.Import(sourcePath);
+                    string objHash = ComputeRepairTestSha256(sourcePath);
+                    string mtlHash = ComputeRepairTestSha256(sourceMtl);
+                    var codec = new TamperWriteObjCodec();
+                    codec.AfterWrite = outPath => tc.Tamper(outPath, sourcePath);
+                    ConfigureTamperCodec(env, codec);
+                    string outputPath = env.OutputPath(tc.Name + "_out.obj");
+                    string mtlPath = Path.ChangeExtension(outputPath, ".mtl");
+                    int logStart = env.Logging.Entries.Count;
+
+                    ModelRepairResult result = env.Service.Execute(item, outputPath);
+                    Check(!result.Success && !result.Verified && result.Status == ModelRepairStatus.VerificationFailed &&
+                          result.FailureReason.Contains(tc.ExpectReason) &&
+                          result.CleanupAttempted && result.CleanupSucceeded &&
+                          ComputeRepairTestSha256(sourcePath) == objHash &&
+                          ComputeRepairTestSha256(sourceMtl) == mtlHash &&
+                          HasLog(env.Logging, logStart, LogResult.Error, "失败") &&
+                          (tc.ExpectObjDeleted ? !File.Exists(outputPath) : true) &&
+                          (tc.ExpectMtlDeleted ? !File.Exists(mtlPath) : true),
+                        "S3-B1-MTL: 输出文件篡改场景「" + tc.Name + "」必须判 VerificationFailed、清理本次输出、保持源文件不变");
+                }
+            }
+
+            // 7) 写入期间源 MTL 被修改 → SourceModified（源 MTL 纳入同一组基线校验）
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = NewMaterialSourceFixture(env, "srcmtl_changed.obj", "repair_all.mtl", sourceMtlContent);
+                string sourceMtl = Path.Combine(env.SourceDir, "repair_all.mtl");
+                AssetItem item = env.Import(sourcePath);
+                string objHash = ComputeRepairTestSha256(sourcePath);
+                var codec = new TamperWriteObjCodec();
+                codec.AfterWrite = _ => File.AppendAllText(sourceMtl, "Kd 1 1 1\n", new UTF8Encoding(false));
+                ConfigureTamperCodec(env, codec);
+                string outputPath = env.OutputPath("srcmtl_changed_out.obj");
+                string mtlPath = Path.ChangeExtension(outputPath, ".mtl");
+
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(!result.Success && result.Status == ModelRepairStatus.SourceModified &&
+                      !result.SourceUnchanged && result.FailureReason.Contains("源文件发生变化") &&
+                      result.FailureReason.Contains("repair_all.mtl") &&
+                      result.CleanupAttempted && result.CleanupSucceeded &&
+                      !File.Exists(outputPath) && !File.Exists(mtlPath) &&
+                      ComputeRepairTestSha256(sourcePath) == objHash,
+                    "S3-B1-MTL: 写入期间源 MTL 被修改必须判 SourceModified、拒绝成功并清理本次输出，源 OBJ 不变");
+            }
+        }
+
+        private static void TestS3Batch1SnapshotAndSourceProtection()
+        {
+            // 1) Read 与 Inspect 基于同一份临时快照（同一路径、不等于源文件路径、不在源目录），调用后快照已清理
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "snap_read.obj");
+                AssetItem item = env.Import(sourcePath);
+                StubModelCodec stub = new StubModelCodec("obj", new[] { ".obj" }, StubRepairCapabilities());
+                ModelDocument sourceDoc = NewStubRepairDocument(false);
+                string readPath = null;
+                string inspectPath = null;
+                stub.ReadHandler = path =>
+                {
+                    readPath = path;
+                    return ModelReadResult.Succeeded(sourceDoc);
+                };
+                stub.InspectHandler = path =>
+                {
+                    inspectPath = path;
+                    return NewStubReport(path, "unused_vertex");
+                };
+                ConfigureStubCodec(env, stub);
+                string outputPath = env.OutputPath("snap_read_out.obj");
+
+                ModelRepairPreview preview = env.Service.BuildPreview(item, outputPath);
+                bool snapshotGone = readPath != null && !File.Exists(readPath) &&
+                                    !Directory.Exists(Path.GetDirectoryName(readPath));
+                Check(preview.CanExecute && readPath != null && inspectPath != null &&
+                      string.Equals(readPath, inspectPath, StringComparison.OrdinalIgnoreCase) &&
+                      !string.Equals(Path.GetFullPath(readPath), Path.GetFullPath(sourcePath), StringComparison.OrdinalIgnoreCase) &&
+                      !PathRealPathHelper.IsSameOrInsideDirectory(Path.GetDirectoryName(readPath), env.SourceDir) &&
+                      snapshotGone &&
+                      preview.BeforeReport != null && preview.BeforeReport.FilePath == item.FullPath,
+                    "S3-B1-SNAP: Read/Inspect 必须基于同一份临时快照（不在源目录），报告路径映射回源文件，预览结束后清理快照");
+            }
+
+            // 2) 读取期间源文件被修改（快照后活源文件变化）→ 预览阻止为 FileCheckFailed 并清理快照
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "snap_during_read.obj");
+                AssetItem item = env.Import(sourcePath);
+                StubModelCodec stub = new StubModelCodec("obj", new[] { ".obj" }, StubRepairCapabilities());
+                ModelDocument sourceDoc = NewStubRepairDocument(false);
+                string readPath = null;
+                stub.ReadHandler = path =>
+                {
+                    readPath = path;
+                    File.AppendAllText(sourcePath, "v 6 6 6\n", new UTF8Encoding(false));
+                    return ModelReadResult.Succeeded(sourceDoc);
+                };
+                stub.InspectHandler = path => NewStubReport(path, "unused_vertex");
+                ConfigureStubCodec(env, stub);
+
+                ModelRepairPreview preview = env.Service.BuildPreview(item, env.OutputPath("snap_during_out.obj"));
+                Check(!preview.CanExecute && preview.Status == ModelRepairStatus.FileCheckFailed &&
+                      preview.BlockingReason.Contains("源文件发生变化") &&
+                      readPath != null && !File.Exists(readPath) &&
+                      !Directory.Exists(Path.GetDirectoryName(readPath)),
+                    "S3-B1-SNAP: 快照建立后源文件被修改时预览必须阻止为 FileCheckFailed，并清理临时快照");
+            }
+
+            // 3) 源文件被独占占用无法复制快照 → FileCheckFailed（不崩溃、不读取任意内容）
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "snap_locked.obj");
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("snap_locked_out.obj");
+                using (var hold = new FileStream(sourcePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    ModelSourceSnapshot lockedSnapshot = ModelSourceSnapshot.TryCreateObj(sourcePath, out string lockedError);
+                    Check(lockedSnapshot == null && !string.IsNullOrEmpty(lockedError) && lockedError.Contains("快照"),
+                        "S3-B1-SNAP: 源文件被独占占用时快照复制应明确失败并说明原因");
+                    ModelRepairPreview preview = env.Service.BuildPreview(item, outputPath);
+                    Check(!preview.CanExecute && preview.Status == ModelRepairStatus.FileCheckFailed &&
+                          !string.IsNullOrEmpty(preview.BlockingReason) && !File.Exists(outputPath),
+                        "S3-B1-SNAP: 源文件被独占占用时预览应如实失败（FileCheckFailed），不写任何文件");
+                }
+            }
+
+            // 4) 源 MTL 超过快照大小上限 → FileCheckFailed
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = Path.Combine(env.SourceDir, "big_mtl.obj");
+                WriteUtf8(sourcePath, "mtllib big.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nv 8 8 8\nf 1 2 3\n");
+                string bigMtl = Path.Combine(env.SourceDir, "big.mtl");
+                File.WriteAllBytes(bigMtl, new byte[ModelSourceSnapshot.MaxMtlSizeBytes + 16]);
+                AssetItem item = env.Import(sourcePath);
+                ModelRepairPreview preview = env.Service.BuildPreview(item, env.OutputPath("big_mtl_out.obj"));
+                Check(!preview.CanExecute && preview.Status == ModelRepairStatus.FileCheckFailed &&
+                      preview.BlockingReason.Contains("快照大小上限") && preview.BlockingReason.Contains("big.mtl"),
+                    "S3-B1-SNAP: 源 MTL 超过快照大小上限必须明确失败，不进行无界复制");
+            }
+
+            // 5) 源 OBJ 引用过多 MTL（超过快照数量上限）→ FileCheckFailed
+            using (var env = new RepairTestEnv())
+            {
+                var sb = new StringBuilder();
+                for (int i = 0; i < ModelSourceSnapshot.MaxMtlFileCount + 1; i++)
+                {
+                    string mtlName = "m" + i + ".mtl";
+                    WriteUtf8(Path.Combine(env.SourceDir, mtlName), "newmtl m" + i + "\nKd 0.5 0.5 0.5\n");
+                    sb.Append("mtllib ").Append(mtlName).Append('\n');
+                }
+
+                sb.Append("v 0 0 0\nv 1 0 0\nv 0 1 0\nv 8 8 8\nf 1 2 3\n");
+                string sourcePath = Path.Combine(env.SourceDir, "many_mtl.obj");
+                WriteUtf8(sourcePath, sb.ToString());
+                AssetItem item = env.Import(sourcePath);
+                ModelRepairPreview preview = env.Service.BuildPreview(item, env.OutputPath("many_mtl_out.obj"));
+                Check(!preview.CanExecute && preview.Status == ModelRepairStatus.FileCheckFailed &&
+                      preview.BlockingReason.Contains("数量超过快照上限"),
+                    "S3-B1-SNAP: 源 MTL 数量超过快照上限必须明确失败");
+            }
+
+            // 6) 预览生成后源文件被修改 → 执行时重新复检/建立快照失败，不生成输出
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "preview_then_change.obj");
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("preview_then_change_out.obj");
+                ModelRepairPreview preview = env.Service.BuildPreview(item, outputPath);
+                Check(preview.CanExecute, "S3-B1-SNAP: 修改前预览应可执行");
+                File.AppendAllText(sourcePath, "\n# changed after preview\n", new UTF8Encoding(false));
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(!result.Success && result.Status == ModelRepairStatus.FileCheckFailed &&
+                      !File.Exists(outputPath),
+                    "S3-B1-SNAP: 预览后、执行前源文件被修改时执行必须失败（不写输出）");
+            }
+
+            // 7) 快照清理失败（文件被占用）→ 预览警告中如实报告残留路径
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "snap_cleanup_fail.obj");
+                AssetItem item = env.Import(sourcePath);
+                StubModelCodec stub = new StubModelCodec("obj", new[] { ".obj" }, StubRepairCapabilities());
+                ModelDocument sourceDoc = NewStubRepairDocument(false);
+                string snapshotPath = null;
+                FileStream hold = null;
+                stub.ReadHandler = path =>
+                {
+                    snapshotPath = path;
+                    hold = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+                    return ModelReadResult.Succeeded(sourceDoc);
+                };
+                stub.InspectHandler = path => NewStubReport(path, "unused_vertex");
+                ConfigureStubCodec(env, stub);
+                try
+                {
+                    ModelRepairPreview preview = env.Service.BuildPreview(item, env.OutputPath("snap_cleanup_out.obj"));
+                    string note = null;
+                    for (int i = 0; i < preview.Warnings.Count; i++)
+                    {
+                        if (preview.Warnings[i].Contains("临时读取快照清理失败"))
+                        {
+                            note = preview.Warnings[i];
+                        }
+                    }
+
+                    Check(preview.CanExecute && note != null && snapshotPath != null && note.Contains(snapshotPath),
+                        "S3-B1-SNAP: 快照清理失败时必须在预览警告中如实报告残留路径，不静默忽略");
+                }
+                finally
+                {
+                    if (hold != null)
+                    {
+                        hold.Dispose();
+                    }
+
+                    if (snapshotPath != null)
+                    {
+                        try
+                        {
+                            if (File.Exists(snapshotPath))
+                            {
+                                File.Delete(snapshotPath);
+                            }
+
+                            string dir = Path.GetDirectoryName(snapshotPath);
+                            if (Directory.Exists(dir))
+                            {
+                                Directory.Delete(dir, true);
+                            }
+                        }
+                        catch (Exception)
+                        {
+                            // 测试收尾清理失败不影响断言。
+                        }
+                    }
+                }
+            }
+
+            // 8) 执行成功但快照清理失败 → 成功结果如实记录快照残留路径
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "snap_exec_residual.obj");
+                AssetItem item = env.Import(sourcePath);
+                StubModelCodec stub = new StubModelCodec("obj", new[] { ".obj" }, StubRepairCapabilities());
+                ModelDocument sourceDoc = NewStubRepairDocument(false);
+                ModelDocument expectedDoc = ApplyRepairRule(new UnusedVertexRepairRule(), sourceDoc).Document;
+                string snapshotPath = null;
+                FileStream hold = null;
+                string outputPath = env.OutputPath("snap_exec_residual_out.obj");
+                stub.ReadHandler = path =>
+                {
+                    if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase))
+                    {
+                        return ModelReadResult.Succeeded(expectedDoc);
+                    }
+
+                    snapshotPath = path;
+                    return ModelReadResult.Succeeded(sourceDoc);
+                };
+                stub.InspectHandler = path => string.Equals(Path.GetFullPath(path), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase)
+                    ? ModelInspectionReport.Create("obj", path, StubRepairCapabilities(), null, "模拟修复后检测")
+                    : NewStubReport(path, "unused_vertex");
+                stub.WriteHandler = (doc, outPath, options) =>
+                {
+                    File.WriteAllText(outPath, "STUB_OUT", new UTF8Encoding(false));
+                    hold = new FileStream(snapshotPath, FileMode.Open, FileAccess.Read, FileShare.None);
+                    return ModelWriteResult.Succeeded(outPath, "模拟写入成功");
+                };
+                ConfigureStubCodec(env, stub);
+                try
+                {
+                    ModelRepairResult result = env.Service.Execute(item, outputPath);
+                    Check(result.Success && result.Verified && snapshotPath != null &&
+                          PathListContains(result.ResidualPaths, snapshotPath) &&
+                          result.Summary.Contains("临时读取快照清理失败"),
+                        "S3-B1-SNAP: 执行成功但快照清理失败时结果必须如实记录残留路径与说明");
+                }
+                finally
+                {
+                    if (hold != null)
+                    {
+                        hold.Dispose();
+                    }
+
+                    if (snapshotPath != null)
+                    {
+                        try
+                        {
+                            if (File.Exists(snapshotPath))
+                            {
+                                File.Delete(snapshotPath);
+                            }
+
+                            string dir = Path.GetDirectoryName(snapshotPath);
+                            if (Directory.Exists(dir))
+                            {
+                                Directory.Delete(dir, true);
+                            }
+                        }
+                        catch (Exception)
+                        {
+                            // 测试收尾清理失败不影响断言。
+                        }
+                    }
+                }
+            }
+        }
+
+        private static void TestS3Batch1TextureRejectionAndPathSafety()
+        {
+            // 1) 服务层对纹理引用硬阻断（源文档/修复后文档）
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "tex_reject.obj");
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("tex_reject_out.obj");
+                StubModelCodec stub = new StubModelCodec("obj", new[] { ".obj" }, StubRepairCapabilities());
+                ModelDocument sourceDoc = NewStubRepairDocument(false);
+                sourceDoc.Textures.Add(new ModelTexture { Name = "diffuse", Path = "textures/wood.png" });
+                stub.ReadHandler = path => ModelReadResult.Succeeded(sourceDoc);
+                stub.InspectHandler = path => NewStubReport(path, "unused_vertex");
+                stub.WriteHandler = (doc, outPath, options) => throw new InvalidOperationException("含纹理文档不应进入写入器");
+                ConfigureStubCodec(env, stub);
+
+                ModelRepairPreview preview = env.Service.BuildPreview(item, outputPath);
+                Check(!preview.CanExecute && preview.Status == ModelRepairStatus.WriterIncompatible &&
+                      preview.BlockingReason.Contains("纹理") && preview.BlockingReason.Contains("阻止"),
+                    "S3-B1-TEX: 源文档含纹理列表时服务层预览必须硬阻断（WriterIncompatible），不能仅依赖警告");
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(!result.Success && result.Status == ModelRepairStatus.WriterIncompatible &&
+                      stub.WriteCalls == 0 && !File.Exists(outputPath),
+                    "S3-B1-TEX: 含纹理文档执行必须被阻止且不调用写入器、不生成文件");
+            }
+
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "tex_idx_reject.obj");
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("tex_idx_reject_out.obj");
+                StubModelCodec stub = new StubModelCodec("obj", new[] { ".obj" }, StubRepairCapabilities());
+                ModelDocument sourceDoc = NewStubRepairDocument(true);
+                sourceDoc.Materials[0].DiffuseTextureIndex = 0;
+                stub.ReadHandler = path => ModelReadResult.Succeeded(sourceDoc);
+                stub.InspectHandler = path => NewStubReport(path, "unused_vertex");
+                stub.WriteHandler = (doc, outPath, options) => throw new InvalidOperationException("含纹理引用文档不应进入写入器");
+                ConfigureStubCodec(env, stub);
+
+                ModelRepairPreview preview = env.Service.BuildPreview(item, outputPath);
+                Check(!preview.CanExecute && preview.Status == ModelRepairStatus.WriterIncompatible &&
+                      preview.BlockingReason.Contains("DiffuseTextureIndex") && preview.BlockingReason.Contains("纹理"),
+                    "S3-B1-TEX: 材质 DiffuseTextureIndex>=0（即使纹理列表为空）必须被服务层硬阻断");
+            }
+
+            // 2) 路径保护：非法文件名、目录联接绕过、真实路径比较
+            Check(!PathRealPathHelper.ValidateFileName("a<b.obj", out _) &&
+                  !PathRealPathHelper.ValidateFileName("CON.obj", out _) &&
+                  !PathRealPathHelper.ValidateFileName("com1.txt", out _) &&
+                  !PathRealPathHelper.ValidateFileName("trail .", out _) &&
+                  !PathRealPathHelper.ValidateFileName(" ", out _) &&
+                  PathRealPathHelper.ValidateFileName("normal.obj", out _) &&
+                  PathRealPathHelper.ValidateFileName("材质_01.obj", out _),
+                "S3-B1-PATH: 文件名校验应拒绝非法字符/保留设备名/结尾点空格并允许正常与中文文件名");
+
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "path_safety.obj");
+                AssetItem item = env.Import(sourcePath);
+
+                ModelRepairPreview conPreview = env.Service.BuildPreview(item, env.OutputPath("CON.obj"));
+                Check(!conPreview.CanExecute && conPreview.Status == ModelRepairStatus.OutputPathInvalid &&
+                      conPreview.BlockingReason.Contains("保留设备名"),
+                    "S3-B1-PATH: 输出文件名为 Windows 保留设备名应在预览阶段被拒绝");
+
+                string siblingDir = Path.Combine(env.Root, "output_sibling");
+                Directory.CreateDirectory(siblingDir);
+                string innerDir = Path.Combine(env.OutputDir, "inner");
+                Directory.CreateDirectory(innerDir);
+                Check(!PathRealPathHelper.IsSameOrInsideDirectory(siblingDir, env.OutputDir) &&
+                      PathRealPathHelper.IsSameOrInsideDirectory(innerDir, env.OutputDir) &&
+                      PathRealPathHelper.IsSameOrInsideDirectory(env.OutputDir, env.OutputDir),
+                    "S3-B1-PATH: 目录包含判断不得把相似前缀目录误判为子目录，真实子目录与自身应为真");
+                Check(PathRealPathHelper.AreSamePath(Path.Combine(env.SourceDir, "."), env.SourceDir) &&
+                      !PathRealPathHelper.AreSamePath(sourcePath, env.OutputDir),
+                    "S3-B1-PATH: 真实路径同一性判断应规范化相对片段");
+
+                // 目录联接（junction）：词法路径不同但真实路径位于源目录内 → 必须拒绝
+                string linkPath = Path.Combine(env.Root, "link_to_source");
+                bool created = TryCreateJunction(linkPath, env.SourceDir);
+                try
+                {
+                    Check(created, "S3-B1-PATH: 目录联接创建应成功（用于验证链接绕过保护）");
+                    if (created)
+                    {
+                        string viaLink = Path.Combine(linkPath, "via_link_out.obj");
+                        ModelRepairPreview linkPreview = env.Service.BuildPreview(item, viaLink);
+                        Check(!linkPreview.CanExecute && linkPreview.Status == ModelRepairStatus.OutputPathInvalid &&
+                              linkPreview.BlockingReason.Contains("源素材所在目录") &&
+                              !File.Exists(Path.Combine(env.SourceDir, "via_link_out.obj")),
+                            "S3-B1-PATH: 通过目录联接指向源目录的输出路径必须被真实路径校验拒绝");
+
+                        // 写入器自身的源目录保护同样基于真实路径
+                        var doc = new ModelDocument("obj", new ObjModelCodec().Capabilities, sourcePath);
+                        var mesh = new ModelMesh { Name = "m" };
+                        mesh.Positions.Add(new ModelVector3(0f, 0f, 0f));
+                        mesh.Positions.Add(new ModelVector3(1f, 0f, 0f));
+                        mesh.Positions.Add(new ModelVector3(0f, 1f, 0f));
+                        mesh.Faces.Add(new ModelFace(new[] { 0, 1, 2 }));
+                        doc.Meshes.Add(mesh);
+                        ModelWriteResult writeViaLink = new ObjModelCodec().Write(doc, viaLink, ModelWriteOptions.Default);
+                        Check(!writeViaLink.Success && writeViaLink.ErrorCode == ModelErrorCode.InvalidOutputPath &&
+                              writeViaLink.Message.Contains("源素材所在目录") && !File.Exists(viaLink),
+                            "S3-B1-PATH: 写入器自身的源目录保护也必须按真实路径拒绝目录联接绕过");
+                    }
+                }
+                finally
+                {
+                    TryDeleteJunction(linkPath);
+                }
+            }
+        }
+
+        private static void TestS3Batch1CleanupIdentity()
+        {
+            // 1) 校验失败后清理时输出文件已被外部替换 → 不删除该文件，记录残留并报告清理失败
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "cleanup_replace.obj");
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("cleanup_replace_out.obj");
+                StubModelCodec stub = new StubModelCodec("obj", new[] { ".obj" }, StubRepairCapabilities());
+                ModelDocument sourceDoc = NewStubRepairDocument(false);
+                stub.ReadHandler = path =>
+                {
+                    if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase))
+                    {
+                        WriteUtf8(outputPath, "EXTERNAL_REPLACEMENT");
+                        return ModelReadResult.Failed(ModelErrorCode.InvalidFormat, "模拟读取失败");
+                    }
+
+                    return ModelReadResult.Succeeded(sourceDoc);
+                };
+                stub.InspectHandler = path => NewStubReport(path, "unused_vertex");
+                stub.WriteHandler = (doc, outPath, options) =>
+                {
+                    WriteUtf8(outPath, "INITIAL_OUTPUT");
+                    return ModelWriteResult.Succeeded(outPath, "模拟写入成功");
+                };
+                ConfigureStubCodec(env, stub);
+                try
+                {
+                    ModelRepairResult result = env.Service.Execute(item, outputPath);
+                    Check(!result.Success && result.Status == ModelRepairStatus.VerificationFailed &&
+                          result.CleanupAttempted && !result.CleanupSucceeded &&
+                          PathListContains(result.ResidualPaths, outputPath) &&
+                          result.FailureReason.Contains("已被外部修改或替换") &&
+                          result.FailureReason.Contains("清理输出文件失败") &&
+                          File.Exists(outputPath) && File.ReadAllText(outputPath) == "EXTERNAL_REPLACEMENT",
+                        "S3-B1-CLEANUP: 失败清理前必须校验输出文件身份，被外部替换的文件不得删除并如实报告残留");
+                }
+                finally
+                {
+                    try
+                    {
+                        if (File.Exists(outputPath))
+                        {
+                            File.Delete(outputPath);
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        // 忽略测试收尾清理异常。
+                    }
+                }
+            }
+
+            // 2) 写入事务结构化失败结果映射到修复结果与日志
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "tx_fail.obj");
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("tx_fail_out.obj");
+                string residualPath = outputPath + ".part";
+                StubModelCodec stub = new StubModelCodec("obj", new[] { ".obj" }, StubRepairCapabilities());
+                ModelDocument sourceDoc = NewStubRepairDocument(false);
+                stub.ReadHandler = path => ModelReadResult.Succeeded(sourceDoc);
+                stub.InspectHandler = path => NewStubReport(path, "unused_vertex");
+                stub.WriteHandler = (doc, outPath, options) => ModelWriteResult.Failed(
+                    ModelErrorCode.IoError,
+                    "模拟提交失败",
+                    rollbackAttempted: true,
+                    rollbackSucceeded: false,
+                    originalFilesRestored: false,
+                    residualPaths: new[] { residualPath },
+                    transactionDetail: "模拟备份恢复失败");
+                ConfigureStubCodec(env, stub);
+                int logStart = env.Logging.Entries.Count;
+
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(!result.Success && result.Status == ModelRepairStatus.WriteFailed &&
+                      result.WriteRollbackAttempted && !result.WriteRollbackSucceeded &&
+                      !result.OriginalFilesRestored &&
+                      result.CleanupAttempted && !result.CleanupSucceeded &&
+                      PathListContains(result.ResidualPaths, residualPath) &&
+                      result.FailureReason.Contains("回滚失败") && result.FailureReason.Contains(residualPath) &&
+                      result.FailureReason.Contains("原有文件未能恢复") &&
+                      result.FailureReason.Contains("模拟备份恢复失败") &&
+                      HasLog(env.Logging, logStart, LogResult.Error, residualPath),
+                    "S3-B1-TX: 写入事务回滚失败/备份恢复失败必须结构化返回（回滚状态、残留路径、原文件未恢复）并写日志");
+            }
+
+            // 3) 写入事务回滚成功 → 结构化报告已回滚且无残留
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "tx_rollback_ok.obj");
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("tx_rollback_ok_out.obj");
+                StubModelCodec stub = new StubModelCodec("obj", new[] { ".obj" }, StubRepairCapabilities());
+                ModelDocument sourceDoc = NewStubRepairDocument(false);
+                stub.ReadHandler = path => ModelReadResult.Succeeded(sourceDoc);
+                stub.InspectHandler = path => NewStubReport(path, "unused_vertex");
+                stub.WriteHandler = (doc, outPath, options) => ModelWriteResult.Failed(
+                    ModelErrorCode.IoError,
+                    "模拟提交失败",
+                    rollbackAttempted: true,
+                    rollbackSucceeded: true,
+                    originalFilesRestored: true,
+                    residualPaths: null,
+                    transactionDetail: string.Empty);
+                ConfigureStubCodec(env, stub);
+
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(!result.Success && result.Status == ModelRepairStatus.WriteFailed &&
+                      result.WriteRollbackAttempted && result.WriteRollbackSucceeded &&
+                      result.OriginalFilesRestored && result.ResidualPaths.Count == 0 &&
+                      result.CleanupAttempted && result.CleanupSucceeded &&
+                      result.FailureReason.Contains("已回滚本次写入"),
+                    "S3-B1-TX: 写入事务回滚成功应结构化报告已回滚、无残留且清理成功");
+            }
+
+            // 4) ModelWriteResult 默认/诊断工厂字段
+            ModelWriteResult plainFail = ModelWriteResult.Failed(ModelErrorCode.IoError, "x");
+            ModelWriteResult diagFail = ModelWriteResult.Failed(
+                ModelErrorCode.IoError, "x", true, false, false, new[] { @"C:\r\a.tmp" }, "detail");
+            ModelWriteResult diagOk = ModelWriteResult.SucceededWithDiagnostics(@"C:\o\a.obj", "ok", new[] { @"C:\o\a.bak-1" }, "detail");
+            Check(!plainFail.RollbackAttempted && plainFail.RollbackSucceeded && plainFail.OriginalFilesRestored &&
+                  plainFail.ResidualPaths.Count == 0 && plainFail.TransactionDetail == string.Empty &&
+                  diagFail.RollbackAttempted && !diagFail.RollbackSucceeded && !diagFail.OriginalFilesRestored &&
+                  diagFail.HasResidualFiles && diagFail.ResidualPaths[0] == @"C:\r\a.tmp" &&
+                  diagFail.TransactionDetail == "detail" &&
+                  diagOk.Success && diagOk.HasResidualFiles && diagOk.ResidualPaths[0] == @"C:\o\a.bak-1",
+                "S3-B1-TX: ModelWriteResult 默认值与诊断工厂应正确保留回滚/残留/详情字段");
+        }
+
+        private static void TestS3Batch1ResultPresentation()
+        {
+            var presenter = new ModelRepairPresenter();
+            string nothing = presenter.ResultCleanupText;
+            Check(nothing == "—", "S3-B1-UI: 无结果时清理说明为空占位");
+
+            string rollbackDone = ModelRepairPresenter.FormatCleanupText(false, true, true, @"C://o//a.obj", @"C://o//a.mtl", null, true, true);
+            string rollbackFailed = ModelRepairPresenter.FormatCleanupText(
+                false, true, false, @"C://o//a.obj", @"C://o//a.mtl", new[] { @"C://o//a.obj.tmp", @"C://o//a.mtl.bak-1" }, true, false);
+            string residualCleanup = ModelRepairPresenter.FormatCleanupText(
+                false, true, false, @"C://o//a.obj", @"C://o//a.mtl", new[] { @"C://o//a.obj" }, false, true);
+            string successResidual = ModelRepairPresenter.FormatCleanupText(
+                true, false, true, @"C://o//a.obj", @"C://o//a.mtl", new[] { @"C://o//a.mtl.bak-1" }, false, true);
+            string explicitResidual = ModelRepairPresenter.FormatCleanupText(
+                false, false, true, @"C://o//a.obj", "", new[] { @"C://tmp//snapshot-1" }, false, true);
+
+            Check(rollbackDone.Contains("已回滚本次写入") && rollbackDone.Contains("未留下半成品"),
+                "S3-B1-UI: 写入回滚成功文案明确提示已回滚且无半成品");
+            Check(rollbackFailed.Contains("写入回滚失败") && rollbackFailed.Contains(@"C://o//a.obj.tmp") &&
+                  rollbackFailed.Contains(@"C://o//a.mtl.bak-1") && rollbackFailed.Contains("手动检查"),
+                "S3-B1-UI: 写入回滚失败文案列出结构化残留路径并提示手动检查");
+            Check(residualCleanup.Contains("清理失败") && residualCleanup.Contains(@"C://o//a.obj"),
+                "S3-B1-UI: 校验失败清理失败文案使用结构化残留路径");
+            Check(successResidual.Contains("输出文件已保留") && successResidual.Contains("可能残留") &&
+                  successResidual.Contains(@"C://o//a.mtl.bak-1"),
+                "S3-B1-UI: 成功但存在临时/备份残留时仍提示残留路径");
+            Check(explicitResidual.Contains(@"C://tmp//snapshot-1") && explicitResidual.Contains("可能残留"),
+                "S3-B1-UI: 未执行输出清理但存在其他残留（如临时快照）时如实提示");
+
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "present_rollback.obj");
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("present_rollback_out.obj");
+                StubModelCodec stub = new StubModelCodec("obj", new[] { ".obj" }, StubRepairCapabilities());
+                ModelDocument sourceDoc = NewStubRepairDocument(false);
+                stub.ReadHandler = path => ModelReadResult.Succeeded(sourceDoc);
+                stub.InspectHandler = path => NewStubReport(path, "unused_vertex");
+                stub.WriteHandler = (doc, outPath, options) => ModelWriteResult.Failed(
+                    ModelErrorCode.IoError,
+                    "模拟提交失败",
+                    rollbackAttempted: true,
+                    rollbackSucceeded: true,
+                    originalFilesRestored: true,
+                    residualPaths: null,
+                    transactionDetail: string.Empty);
+                ConfigureStubCodec(env, stub);
+                ModelRepairResult rollbackOkResult = env.Service.Execute(item, outputPath);
+
+                var presenter2 = new ModelRepairPresenter();
+                presenter2.SetSelection(item);
+                presenter2.SetResult(rollbackOkResult);
+                Check(rollbackOkResult != null && !rollbackOkResult.Success &&
+                      presenter2.ResultCleanupText.Contains("已回滚本次写入"),
+                    "S3-B1-UI: 结果驱动的清理文案应展示写入回滚成功状态");
             }
         }
 

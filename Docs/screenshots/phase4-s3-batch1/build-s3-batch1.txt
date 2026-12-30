@@ -1,0 +1,2 @@
+Build Finished, Result: Success.
+[ProjectSetup] 构建结果=Succeeded，大小=91094095 字节，错误=0，耗时=00:00:11.8262051

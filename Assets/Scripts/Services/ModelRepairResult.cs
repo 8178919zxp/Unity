@@ -31,7 +31,12 @@ namespace AssetRepairTool.Services
             bool cleanupAttempted,
             bool cleanupSucceeded,
             string failureReason,
-            string summary)
+            string summary,
+            bool writeRollbackAttempted = false,
+            bool writeRollbackSucceeded = true,
+            bool originalFilesRestored = true,
+            IReadOnlyList<string> residualPaths = null,
+            string transactionDetail = "")
         {
             Status = status;
             Verified = verified;
@@ -52,6 +57,11 @@ namespace AssetRepairTool.Services
             CleanupSucceeded = cleanupSucceeded;
             FailureReason = failureReason ?? string.Empty;
             Summary = summary ?? string.Empty;
+            WriteRollbackAttempted = writeRollbackAttempted;
+            WriteRollbackSucceeded = writeRollbackSucceeded;
+            OriginalFilesRestored = originalFilesRestored;
+            ResidualPaths = residualPaths ?? new List<string>().AsReadOnly();
+            TransactionDetail = transactionDetail ?? string.Empty;
         }
 
         public ModelRepairStatus Status { get; }
@@ -113,6 +123,21 @@ namespace AssetRepairTool.Services
 
         /// <summary>清理是否成功（未需要清理时为 true）。</summary>
         public bool CleanupSucceeded { get; }
+
+        /// <summary>写入失败后是否执行过写入事务回滚（删除本次已提交文件 / 恢复备份）。</summary>
+        public bool WriteRollbackAttempted { get; }
+
+        /// <summary>写入事务回滚是否完全成功（未涉及回滚时为 true）。</summary>
+        public bool WriteRollbackSucceeded { get; }
+
+        /// <summary>覆盖写入失败时原有文件是否已恢复（未涉及覆盖时为 true）。</summary>
+        public bool OriginalFilesRestored { get; }
+
+        /// <summary>失败后可能残留的文件路径：本次生成的输出文件、配套 MTL、写入临时/备份文件、临时快照残留等。</summary>
+        public IReadOnlyList<string> ResidualPaths { get; }
+
+        /// <summary>写入事务与清理诊断详情（回滚失败原因、残留说明、快照清理失败原因等）。</summary>
+        public string TransactionDetail { get; }
 
         /// <summary>失败原因；成功时为空字符串。</summary>
         public string FailureReason { get; }

@@ -59,13 +59,15 @@ namespace AssetRepairTool.Services
         /// <summary>
         /// 生成修复前预览（只读，不写输出文件、不写操作日志）。
         /// selectedRuleIds 为 null 时使用该格式注册表中的全部规则（默认固定顺序）；空集合视为非法请求。
+        /// 读取/检测基于临时快照（源 OBJ 与依赖 MTL 同一份字节视图），调用结束即清理快照。
         /// </summary>
         public ModelRepairPreview BuildPreview(AssetItem item, string outputPath, IReadOnlyList<string> selectedRuleIds = null)
         {
-            return BuildPreviewCore(item, outputPath, selectedRuleIds, recheckFile: true);
+            PreviewBuildResult built = BuildPreviewCore(item, outputPath, selectedRuleIds, recheckFile: true, retainSnapshotOnReady: false);
+            return built.Preview;
         }
 
-        /// <summary>执行一次完整修复（同步）：门禁复检 → 预览 → 写入新文件 → 重新读取/检测校验 → 失败清理。</summary>
+        /// <summary>执行一次完整修复（同步）：门禁复检 → 快照/预览 → 写入新文件 → 重新读取/检测/MTL 校验 → 失败清理。</summary>
         public ModelRepairResult Execute(AssetItem item, string outputPath, IReadOnlyList<string> selectedRuleIds = null)
         {
             return Execute(item, outputPath, selectedRuleIds, DateTime.Now);
@@ -144,8 +146,56 @@ namespace AssetRepairTool.Services
                     string.Empty);
             }
 
-            // 2. 重新构建预览（不重复复检；保证规则/输出路径/文档全部有效）。
-            ModelRepairPreview preview = BuildPreviewCore(item, outputPath, selectedRuleIds, recheckFile: false);
+            // 2. 建立源文件快照并重新构建预览（保留快照用于写入前后一致性校验）。
+            PreviewBuildResult built = BuildPreviewCore(item, outputPath, selectedRuleIds, recheckFile: false, retainSnapshotOnReady: true);
+            ModelSourceSnapshot snapshot = built.Snapshot;
+            ModelRepairResult result;
+            try
+            {
+                result = ExecuteWithBuiltPreview(item, outputPath, repairedAt, built);
+            }
+            catch (Exception ex)
+            {
+                string message = $"修复执行时发生异常：{ex.GetType().Name}: {ex.Message}";
+                _logging.Add(ModuleName, $"「{TaskName}」失败：「{item.FileName}」{message}", LogResult.Error);
+                ModelRepairPreview failedPreview = built.Preview;
+                result = CreateResult(
+                    ModelRepairStatus.UnexpectedError,
+                    false,
+                    item,
+                    failedPreview != null ? failedPreview.OutputPath : NormalizeOutputForDisplay(outputPath),
+                    failedPreview != null ? failedPreview.MaterialLibraryOutputPath : string.Empty,
+                    repairedAt,
+                    failedPreview != null ? failedPreview.PlannedRules : null,
+                    failedPreview != null ? failedPreview.TotalRemovedCount : 0,
+                    failedPreview != null ? failedPreview.BeforeReport : null,
+                    null,
+                    false,
+                    true,
+                    false,
+                    true,
+                    message,
+                    string.Empty);
+            }
+            finally
+            {
+                if (snapshot != null)
+                {
+                    snapshot.Dispose();
+                }
+            }
+
+            if (snapshot != null && snapshot.HasResidualFiles)
+            {
+                result = AppendSnapshotResidual(result, snapshot);
+            }
+
+            return result;
+        }
+
+        private ModelRepairResult ExecuteWithBuiltPreview(AssetItem item, string outputPath, DateTime repairedAt, PreviewBuildResult built)
+        {
+            ModelRepairPreview preview = built.Preview;
             if (!preview.CanExecute)
             {
                 string reason = string.IsNullOrWhiteSpace(preview.BlockingReason) ? "修复无法执行。" : preview.BlockingReason;
@@ -176,16 +226,15 @@ namespace AssetRepairTool.Services
 
             string outputFull = preview.OutputPath;
             string mtlOutput = preview.MaterialLibraryOutputPath;
+            Dictionary<string, string> baseline = built.BaselineHashes;
 
-            // 3. 记录源文件及源 MTL 内容指纹（用于修复后验证源文件未被修改）。
-            Dictionary<string, string> protectedHashes = CaptureProtectedHashes(item.FullPath, preview.SourceDocument, out string hashError);
-            if (!string.IsNullOrEmpty(hashError) || protectedHashes.Count == 0)
+            // 3. 写入前再次校验活源文件（源 OBJ 及依赖 MTL）与快照基线一致。
+            if (!VerifyLiveAgainstBaseline(baseline, out string changedBeforePath, out string liveErrorBefore))
             {
-                string hashReason = string.IsNullOrEmpty(hashError) ? "无法读取源文件内容指纹。" : hashError;
-                string message = $"无法记录源文件状态指纹，已阻止修复：{hashReason}";
-                _logging.Add(ModuleName, $"「{TaskName}」已阻止：「{item.FileName}」{message}", LogResult.Error);
+                string blockedReason = $"写入前检测到源文件发生变化，已阻止修复：{liveErrorBefore}";
+                _logging.Add(ModuleName, $"「{TaskName}」已阻止：「{item.FileName}」{blockedReason}", LogResult.Error);
                 return CreateResult(
-                    ModelRepairStatus.FileCheckFailed,
+                    ModelRepairStatus.SourceModified,
                     false,
                     item,
                     outputFull,
@@ -195,15 +244,15 @@ namespace AssetRepairTool.Services
                     preview.TotalRemovedCount,
                     preview.BeforeReport,
                     null,
-                    false,
                     true,
                     false,
+                    false,
                     true,
-                    message,
+                    blockedReason,
                     string.Empty);
             }
 
-            // 4. 通过现有编解码器注册表写入新文件（默认不覆盖）。
+            // 4. 通过现有编解码器注册表写入新文件（默认不覆盖；事务回滚/清理结果结构化返回）。
             ModelWriteResult writeResult;
             try
             {
@@ -222,21 +271,58 @@ namespace AssetRepairTool.Services
                 string reason = writeResult != null && !string.IsNullOrWhiteSpace(writeResult.Message)
                     ? writeResult.Message
                     : "写入器未返回结果。";
-                bool sourceUnchanged = ProtectedFilesUnchanged(protectedHashes, out string changedPath);
+                bool sourceUnchanged = VerifyLiveAgainstBaseline(baseline, out string changedPath, out string liveError);
                 if (!sourceUnchanged)
                 {
                     status = ModelRepairStatus.SourceModified;
                     reason = $"写入失败且检测到源文件发生变化（{changedPath}）：{reason}";
                 }
 
+                bool rollbackAttempted = writeResult != null && writeResult.RollbackAttempted;
+                bool rollbackSucceeded = writeResult == null || writeResult.RollbackSucceeded;
+                bool originalRestored = writeResult == null || writeResult.OriginalFilesRestored;
+                var residual = new List<string>();
+                if (writeResult != null)
+                {
+                    for (int i = 0; i < writeResult.ResidualPaths.Count; i++)
+                    {
+                        residual.Add(writeResult.ResidualPaths[i]);
+                    }
+                }
+
+                string detail = writeResult != null ? writeResult.TransactionDetail : string.Empty;
+                bool cleanupAttempted = rollbackAttempted;
+                bool cleanupSucceeded = rollbackSucceeded && residual.Count == 0;
+
                 string failureReason = $"写入输出文件失败：{reason}";
+                if (rollbackAttempted)
+                {
+                    failureReason += rollbackSucceeded
+                        ? "（已回滚本次写入）"
+                        : "（回滚失败" + (residual.Count > 0 ? "，可能残留文件：" + JoinPaths(residual) : string.Empty) + "）";
+                }
+                else if (residual.Count > 0)
+                {
+                    failureReason += "（可能残留文件：" + JoinPaths(residual) + "）";
+                }
+
+                if (!originalRestored)
+                {
+                    failureReason += "；原有文件未能恢复";
+                }
+
+                if (!string.IsNullOrEmpty(detail))
+                {
+                    failureReason += " 事务详情：" + detail;
+                }
+
                 _logging.Add(ModuleName, $"「{TaskName}」失败：「{item.FileName}」{failureReason}", LogResult.Error);
                 return CreateResult(
                     status,
                     false,
                     item,
                     outputFull,
-                    string.Empty,
+                    mtlOutput,
                     repairedAt,
                     preview.PlannedRules,
                     preview.TotalRemovedCount,
@@ -244,15 +330,30 @@ namespace AssetRepairTool.Services
                     null,
                     true,
                     sourceUnchanged,
-                    false,
-                    true,
+                    cleanupAttempted,
+                    cleanupSucceeded,
                     failureReason,
-                    string.Empty);
+                    string.Empty,
+                    rollbackAttempted,
+                    rollbackSucceeded,
+                    originalRestored,
+                    residual,
+                    detail);
             }
 
             string writtenOutput = string.IsNullOrWhiteSpace(writeResult.OutputPath) ? outputFull : writeResult.OutputPath;
+            bool expectsMtl = preview.RepairedDocument != null && preview.RepairedDocument.Materials.Count > 0;
+            string writtenMtl = expectsMtl ? mtlOutput : string.Empty;
 
-            // 5. 修复后重新读取、重新检测、数据一致性、报告差异校验。
+            // 写入成功后立即记录本次创建文件的身份（长度 + SHA-256），供失败清理前校验，避免误删被外部替换的文件。
+            var outputIdentities = new List<ProtectedFileIdentity> { CaptureFileIdentity(writtenOutput) };
+            if (!string.IsNullOrEmpty(writtenMtl) &&
+                !string.Equals(writtenMtl, writtenOutput, StringComparison.OrdinalIgnoreCase))
+            {
+                outputIdentities.Add(CaptureFileIdentity(writtenMtl));
+            }
+
+            // 5. 修复后重新读取、重新检测、数据一致性、配套 MTL、报告差异校验。
             ModelReadResult afterRead = null;
             ModelInspectionReport afterReport = null;
             string verifyFailure = null;
@@ -287,10 +388,18 @@ namespace AssetRepairTool.Services
                         }
                         else
                         {
-                            string reportError;
-                            if (!CompareRepairReports(preview.BeforeReport, afterReport, preview.RepairedDocument, preview.PlannedRules, out reportError))
+                            string mtlFailure;
+                            if (!VerifyOutputMaterialLibrary(preview.RepairedDocument, afterRead.Document, preview.MaterialLibraryOutputPath, out mtlFailure))
                             {
-                                verifyFailure = "修复后检测报告校验失败：" + reportError;
+                                verifyFailure = "修复后配套材质库校验失败：" + mtlFailure;
+                            }
+                            else
+                            {
+                                string reportError;
+                                if (!CompareRepairReports(preview.BeforeReport, afterReport, preview.RepairedDocument, preview.PlannedRules, out reportError))
+                                {
+                                    verifyFailure = "修复后检测报告校验失败：" + reportError;
+                                }
                             }
                         }
                     }
@@ -301,7 +410,7 @@ namespace AssetRepairTool.Services
                 verifyFailure = $"修复后校验发生异常：{ex.GetType().Name}: {ex.Message}";
             }
 
-            bool sourceUnchangedAfterWrite = ProtectedFilesUnchanged(protectedHashes, out string changedSourcePath);
+            bool sourceUnchangedAfterWrite = VerifyLiveAgainstBaseline(baseline, out string changedSourcePath, out string liveErrorAfter);
             if (!sourceUnchangedAfterWrite)
             {
                 string modifiedReason = $"修复过程中检测到源文件发生变化（{changedSourcePath}），拒绝将本次修复判定为成功。";
@@ -315,11 +424,12 @@ namespace AssetRepairTool.Services
                     modifiedReason,
                     item,
                     writtenOutput,
-                    mtlOutput,
+                    writtenMtl,
                     repairedAt,
                     preview,
                     afterReport,
-                    sourceUnchanged: false);
+                    sourceUnchanged: false,
+                    outputIdentities);
             }
 
             if (!string.IsNullOrEmpty(verifyFailure))
@@ -329,16 +439,18 @@ namespace AssetRepairTool.Services
                     verifyFailure,
                     item,
                     writtenOutput,
-                    mtlOutput,
+                    writtenMtl,
                     repairedAt,
                     preview,
                     afterReport,
-                    sourceUnchangedAfterWrite);
+                    sourceUnchangedAfterWrite,
+                    outputIdentities);
             }
 
             // 6. 全部校验通过：写入成功结果与日志。
             string rulesText = FormatRulesText(preview.PlannedRules);
-            string summary = $"修复成功：{rulesText}；输出 {writtenOutput}；修复后重新检测通过（错误 {afterReport.ErrorCount}，警告 {afterReport.WarningCount}，提示 {afterReport.InfoCount}）；源文件未修改。";
+            string mtlText = expectsMtl ? $"；配套材质库 {writtenMtl} 已校验通过" : string.Empty;
+            string summary = $"修复成功：{rulesText}；输出 {writtenOutput}{mtlText}；修复后重新检测通过（错误 {afterReport.ErrorCount}，警告 {afterReport.WarningCount}，提示 {afterReport.InfoCount}）；源文件与源 MTL 未修改。";
             _logging.Add(
                 ModuleName,
                 $"「{TaskName}」完成：「{item.FileName}」→「{writtenOutput}」；{rulesText}；问题 {preview.BeforeErrorCount}/{preview.BeforeWarningCount}/{preview.BeforeInfoCount} → {afterReport.ErrorCount}/{afterReport.WarningCount}/{afterReport.InfoCount}（错误/警告/提示）；已重新读取并检测通过，源文件未修改。",
@@ -349,7 +461,7 @@ namespace AssetRepairTool.Services
                 true,
                 item,
                 writtenOutput,
-                mtlOutput,
+                writtenMtl,
                 repairedAt,
                 preview.PlannedRules,
                 preview.TotalRemovedCount,
@@ -372,14 +484,24 @@ namespace AssetRepairTool.Services
             DateTime repairedAt,
             ModelRepairPreview preview,
             ModelInspectionReport afterReport,
-            bool sourceUnchanged)
+            bool sourceUnchanged,
+            IReadOnlyList<ProtectedFileIdentity> outputIdentities)
         {
-            string cleanupError = CleanupOutputs(writtenOutput, mtlOutput, out bool cleanupAttempted, out bool cleanupSucceeded);
+            List<string> residual;
+            bool cleanupAttempted;
+            bool cleanupSucceeded;
+            string cleanupError;
+            CleanupOutputs(outputIdentities, out residual, out cleanupAttempted, out cleanupSucceeded, out cleanupError);
             string failureReason = verifyFailure + (cleanupAttempted
                 ? (cleanupSucceeded
                     ? "（已清理本次生成的输出文件）"
                     : $"（清理输出文件失败：{cleanupError}）")
                 : string.Empty);
+            if (cleanupAttempted && !cleanupSucceeded && residual.Count > 0)
+            {
+                failureReason += " 可能残留文件：" + JoinPaths(residual);
+            }
+
             _logging.Add(ModuleName, $"「{TaskName}」失败：「{item.FileName}」{failureReason}", LogResult.Error);
             return CreateResult(
                 status,
@@ -397,17 +519,175 @@ namespace AssetRepairTool.Services
                 cleanupAttempted,
                 cleanupSucceeded,
                 failureReason,
-                string.Empty);
+                string.Empty,
+                false,
+                true,
+                true,
+                residual,
+                cleanupError);
         }
 
-        private ModelRepairPreview BuildPreviewCore(AssetItem item, string outputPath, IReadOnlyList<string> selectedRuleIds, bool recheckFile)
+        private sealed class PreviewBuildResult
+        {
+            public ModelRepairPreview Preview;
+            public ModelSourceSnapshot Snapshot;
+            public Dictionary<string, string> BaselineHashes;
+        }
+
+        private PreviewBuildResult PreviewOnly(ModelRepairPreview preview)
+        {
+            return new PreviewBuildResult { Preview = preview };
+        }
+
+        private PreviewBuildResult AbortWithSnapshot(ModelSourceSnapshot snapshot, ModelRepairPreview preview)
+        {
+            if (snapshot != null)
+            {
+                snapshot.Dispose();
+                if (snapshot.HasResidualFiles)
+                {
+                    preview = AppendPreviewNote(preview, "另：临时读取快照清理失败，可能残留：" + JoinPaths(snapshot.ResidualPaths));
+                }
+            }
+
+            return new PreviewBuildResult { Preview = preview };
+        }
+
+        private static ModelRepairPreview AppendPreviewNote(ModelRepairPreview preview, string note)
+        {
+            if (preview == null || string.IsNullOrEmpty(note))
+            {
+                return preview;
+            }
+
+            string reason = string.IsNullOrEmpty(preview.BlockingReason) ? note : preview.BlockingReason + "（" + note + "）";
+            return new ModelRepairPreview(
+                preview.AssetId,
+                preview.FileName,
+                preview.SourcePath,
+                preview.OutputPath,
+                preview.Snapshot,
+                preview.Status,
+                reason,
+                preview.BeforeReport,
+                preview.PlannedRules,
+                preview.TotalRemovedCount,
+                preview.Warnings,
+                preview.SourceDocument,
+                preview.RepairedDocument,
+                preview.MaterialLibraryOutputPath);
+        }
+
+        private static ModelRepairPreview AppendPreviewWarning(ModelRepairPreview preview, string warning)
+        {
+            if (preview == null || string.IsNullOrEmpty(warning))
+            {
+                return preview;
+            }
+
+            var warnings = new List<string>();
+            for (int i = 0; i < preview.Warnings.Count; i++)
+            {
+                warnings.Add(preview.Warnings[i]);
+            }
+
+            warnings.Add(warning);
+            return new ModelRepairPreview(
+                preview.AssetId,
+                preview.FileName,
+                preview.SourcePath,
+                preview.OutputPath,
+                preview.Snapshot,
+                preview.Status,
+                preview.BlockingReason,
+                preview.BeforeReport,
+                preview.PlannedRules,
+                preview.TotalRemovedCount,
+                warnings.AsReadOnly(),
+                preview.SourceDocument,
+                preview.RepairedDocument,
+                preview.MaterialLibraryOutputPath);
+        }
+
+        private static ModelRepairResult AppendSnapshotResidual(ModelRepairResult result, ModelSourceSnapshot snapshot)
+        {
+            var residual = new List<string>();
+            for (int i = 0; i < result.ResidualPaths.Count; i++)
+            {
+                residual.Add(result.ResidualPaths[i]);
+            }
+
+            for (int i = 0; i < snapshot.ResidualPaths.Count; i++)
+            {
+                if (!residual.Contains(snapshot.ResidualPaths[i]))
+                {
+                    residual.Add(snapshot.ResidualPaths[i]);
+                }
+            }
+
+            string detail = result.TransactionDetail;
+            string snapshotNote = "临时读取快照清理失败，可能残留：" + JoinPaths(snapshot.ResidualPaths);
+            if (!string.IsNullOrEmpty(snapshot.CleanupError))
+            {
+                snapshotNote += "（" + snapshot.CleanupError + "）";
+            }
+
+            detail = string.IsNullOrEmpty(detail) ? snapshotNote : detail + "；" + snapshotNote;
+            string failureReason = result.FailureReason;
+            string summary = result.Summary;
+            if (!string.IsNullOrEmpty(failureReason))
+            {
+                failureReason += "；" + snapshotNote;
+            }
+            else if (!string.IsNullOrEmpty(summary))
+            {
+                summary += "；" + snapshotNote;
+            }
+            else
+            {
+                failureReason = snapshotNote;
+            }
+
+            return new ModelRepairResult(
+                result.Status,
+                result.Verified,
+                result.AssetId,
+                result.FileName,
+                result.SourcePath,
+                result.OutputPath,
+                result.MaterialLibraryOutputPath,
+                result.RepairedAt,
+                result.Snapshot,
+                result.Rules,
+                result.TotalRemovedCount,
+                result.BeforeReport,
+                result.AfterReport,
+                result.SourceHashVerified,
+                result.SourceUnchanged,
+                result.CleanupAttempted,
+                result.CleanupSucceeded,
+                failureReason,
+                summary,
+                result.WriteRollbackAttempted,
+                result.WriteRollbackSucceeded,
+                result.OriginalFilesRestored,
+                residual.AsReadOnly(),
+                detail);
+        }
+
+        private PreviewBuildResult BuildPreviewCore(
+            AssetItem item,
+            string outputPath,
+            IReadOnlyList<string> selectedRuleIds,
+            bool recheckFile,
+            bool retainSnapshotOnReady)
         {
             string displayOutput = NormalizeOutputForDisplay(outputPath);
 
             // 1. 请求与素材校验。
             if (item == null)
             {
-                return BlockedPreview(
+                return PreviewOnly(BlockedPreview(
                     ModelRepairStatus.InvalidRequest,
                     item,
                     displayOutput,
@@ -415,12 +695,12 @@ namespace AssetRepairTool.Services
                     null,
                     0,
                     null,
-                    "未选择素材文件，请先在列表中选择一条记录后再执行修复。");
+                    "未选择素材文件，请先在列表中选择一条记录后再执行修复。"));
             }
 
             if (item.ModuleType != ModuleType.Model3D)
             {
-                return BlockedPreview(
+                return PreviewOnly(BlockedPreview(
                     ModelRepairStatus.InvalidRequest,
                     item,
                     displayOutput,
@@ -428,12 +708,12 @@ namespace AssetRepairTool.Services
                     null,
                     0,
                     null,
-                    "所选素材不属于 3D 模型模块，无法执行 OBJ 修复。");
+                    "所选素材不属于 3D 模型模块，无法执行 OBJ 修复。"));
             }
 
             if (item.FileSnapshot == null)
             {
-                return BlockedPreview(
+                return PreviewOnly(BlockedPreview(
                     ModelRepairStatus.FileCheckFailed,
                     item,
                     displayOutput,
@@ -441,7 +721,7 @@ namespace AssetRepairTool.Services
                     null,
                     0,
                     null,
-                    "未记录导入时的文件快照，无法复检原文件状态；请移除该记录后重新导入，再执行修复。");
+                    "未记录导入时的文件快照，无法复检原文件状态；请移除该记录后重新导入，再执行修复。"));
             }
 
             // 2. 只读文件状态复检（预览静默执行，不写日志；执行时由门禁写日志）。
@@ -454,7 +734,7 @@ namespace AssetRepairTool.Services
                 }
                 catch (Exception ex)
                 {
-                    return BlockedPreview(
+                    return PreviewOnly(BlockedPreview(
                         ModelRepairStatus.FileCheckFailed,
                         item,
                         displayOutput,
@@ -462,7 +742,7 @@ namespace AssetRepairTool.Services
                         null,
                         0,
                         null,
-                        $"复检文件状态时发生异常：{ex.GetType().Name}: {ex.Message}");
+                        $"复检文件状态时发生异常：{ex.GetType().Name}: {ex.Message}"));
                 }
 
                 if (recheck == null || !recheck.IsValid)
@@ -470,7 +750,7 @@ namespace AssetRepairTool.Services
                     string reason = recheck != null && !string.IsNullOrWhiteSpace(recheck.Message)
                         ? recheck.Message
                         : "文件状态复检未通过，无法确认原文件状态。";
-                    return BlockedPreview(
+                    return PreviewOnly(BlockedPreview(
                         ModelRepairStatus.FileCheckFailed,
                         item,
                         displayOutput,
@@ -478,7 +758,7 @@ namespace AssetRepairTool.Services
                         null,
                         0,
                         null,
-                        reason);
+                        reason));
                 }
             }
 
@@ -489,7 +769,7 @@ namespace AssetRepairTool.Services
                 !codec.CanRead(item.Extension))
             {
                 string formatName = string.IsNullOrWhiteSpace(item.FormatName) ? "该格式" : item.FormatName;
-                return BlockedPreview(
+                return PreviewOnly(BlockedPreview(
                     ModelRepairStatus.UnsupportedFormat,
                     item,
                     displayOutput,
@@ -497,7 +777,7 @@ namespace AssetRepairTool.Services
                     null,
                     0,
                     null,
-                    $"当前版本暂不支持 {formatName}（{item.Extension}）格式的自动修复，目前仅支持 OBJ 模型。");
+                    $"当前版本暂不支持 {formatName}（{item.Extension}）格式的自动修复，目前仅支持 OBJ 模型。"));
             }
 
             IReadOnlyList<IModelRepairRule> availableRules;
@@ -506,7 +786,7 @@ namespace AssetRepairTool.Services
                 availableRules.Count == 0)
             {
                 string formatName = string.IsNullOrWhiteSpace(item.FormatName) ? codec.FormatId : item.FormatName;
-                return BlockedPreview(
+                return PreviewOnly(BlockedPreview(
                     ModelRepairStatus.UnsupportedFormat,
                     item,
                     displayOutput,
@@ -514,18 +794,33 @@ namespace AssetRepairTool.Services
                     null,
                     0,
                     null,
-                    $"当前版本暂不支持 {formatName}（{item.Extension}）格式的自动修复，目前仅支持 OBJ 模型。");
+                    $"当前版本暂不支持 {formatName}（{item.Extension}）格式的自动修复，目前仅支持 OBJ 模型。"));
             }
 
-            // 4. 读取源模型文档。
+            // 4. 建立源文件一致性快照（源 OBJ 复制到临时目录并校验复制期间未变化）；
+            //    后续 Read / Inspect / 规则应用 / 写入全部基于同一份快照。
+            ModelSourceSnapshot snapshot = ModelSourceSnapshot.TryCreateObj(item.FullPath, out string snapshotError);
+            if (snapshot == null)
+            {
+                return PreviewOnly(BlockedPreview(
+                    ModelRepairStatus.FileCheckFailed,
+                    item,
+                    displayOutput,
+                    null,
+                    null,
+                    0,
+                    null,
+                    snapshotError));
+            }
+
             ModelReadResult readResult;
             try
             {
-                readResult = _codecRegistry.Read(item.FullPath);
+                readResult = _codecRegistry.Read(snapshot.SnapshotObjPath);
             }
             catch (Exception ex)
             {
-                return BlockedPreview(
+                return AbortWithSnapshot(snapshot, BlockedPreview(
                     ModelRepairStatus.ReadFailed,
                     item,
                     displayOutput,
@@ -533,12 +828,12 @@ namespace AssetRepairTool.Services
                     null,
                     0,
                     null,
-                    $"读取模型时发生异常：{ex.GetType().Name}: {ex.Message}");
+                    $"读取模型时发生异常：{ex.GetType().Name}: {ex.Message}"));
             }
 
             if (readResult == null)
             {
-                return BlockedPreview(
+                return AbortWithSnapshot(snapshot, BlockedPreview(
                     ModelRepairStatus.ReadFailed,
                     item,
                     displayOutput,
@@ -546,7 +841,7 @@ namespace AssetRepairTool.Services
                     null,
                     0,
                     null,
-                    "读取模型未返回结果。");
+                    "读取模型未返回结果。"));
             }
 
             if (!readResult.Success || readResult.Document == null)
@@ -570,20 +865,52 @@ namespace AssetRepairTool.Services
                 }
 
                 string message = string.IsNullOrWhiteSpace(readResult.Message) ? "读取模型文件失败。" : readResult.Message;
-                return BlockedPreview(status, item, displayOutput, null, null, 0, null, message);
+                return AbortWithSnapshot(snapshot, BlockedPreview(status, item, displayOutput, null, null, 0, null, message));
             }
 
             ModelDocument sourceDocument = readResult.Document;
+            // 文档来源回写为原始源文件路径（供写入器源文件保护与结果展示使用）。
+            sourceDocument.SourcePath = item.FullPath;
 
-            // 5. 获取修复前完整检测报告。
+            // 4b. 依赖 MTL 一并纳入同一份快照，并再次确认活源文件未发生变化。
+            string sourceDir = Path.GetDirectoryName(item.FullPath) ?? string.Empty;
+            if (!snapshot.AttachMaterialLibraries(sourceDocument.MaterialLibraryReferences, sourceDir, out string mtlSnapshotError))
+            {
+                return AbortWithSnapshot(snapshot, BlockedPreview(
+                    ModelRepairStatus.FileCheckFailed,
+                    item,
+                    displayOutput,
+                    null,
+                    null,
+                    0,
+                    null,
+                    "建立源材质库快照失败：" + mtlSnapshotError,
+                    sourceDocument));
+            }
+
+            if (!snapshot.VerifyLiveUnchanged(out _, out string liveError))
+            {
+                return AbortWithSnapshot(snapshot, BlockedPreview(
+                    ModelRepairStatus.FileCheckFailed,
+                    item,
+                    displayOutput,
+                    null,
+                    null,
+                    0,
+                    null,
+                    "读取源文件期间源文件发生变化：" + liveError,
+                    sourceDocument));
+            }
+
+            // 5. 获取修复前完整检测报告（基于同一快照，文件路径映射回原始源文件）。
             ModelInspectionReport beforeReport;
             try
             {
-                beforeReport = _codecRegistry.Inspect(item.FullPath);
+                beforeReport = _codecRegistry.Inspect(snapshot.SnapshotObjPath);
             }
             catch (Exception ex)
             {
-                return BlockedPreview(
+                return AbortWithSnapshot(snapshot, BlockedPreview(
                     ModelRepairStatus.InspectionFailed,
                     item,
                     displayOutput,
@@ -592,12 +919,12 @@ namespace AssetRepairTool.Services
                     0,
                     null,
                     $"检测模型时发生异常：{ex.GetType().Name}: {ex.Message}",
-                    sourceDocument);
+                    sourceDocument));
             }
 
             if (beforeReport == null)
             {
-                return BlockedPreview(
+                return AbortWithSnapshot(snapshot, BlockedPreview(
                     ModelRepairStatus.InspectionFailed,
                     item,
                     displayOutput,
@@ -606,15 +933,17 @@ namespace AssetRepairTool.Services
                     0,
                     null,
                     "检测器未返回检测报告，无法安全执行修复。",
-                    sourceDocument);
+                    sourceDocument));
             }
+
+            beforeReport = beforeReport.WithFilePath(item.FullPath);
 
             if (!beforeReport.InspectionSupported || beforeReport.ErrorCode == ModelErrorCode.UnexpectedError)
             {
                 string message = string.IsNullOrWhiteSpace(beforeReport.Summary)
                     ? "检测未成功完成，无法安全执行修复。"
                     : beforeReport.Summary;
-                return BlockedPreview(
+                return AbortWithSnapshot(snapshot, BlockedPreview(
                     ModelRepairStatus.InspectionFailed,
                     item,
                     displayOutput,
@@ -623,12 +952,12 @@ namespace AssetRepairTool.Services
                     0,
                     null,
                     message,
-                    sourceDocument);
+                    sourceDocument));
             }
 
             if (beforeReport.ErrorCount > 0)
             {
-                return BlockedPreview(
+                return AbortWithSnapshot(snapshot, BlockedPreview(
                     ModelRepairStatus.InspectionFailed,
                     item,
                     displayOutput,
@@ -637,14 +966,30 @@ namespace AssetRepairTool.Services
                     0,
                     null,
                     $"模型存在 {beforeReport.ErrorCount} 个检测错误，当前自动修复仅处理未使用数据类问题，请先处理错误后再执行修复。",
-                    sourceDocument);
+                    sourceDocument));
+            }
+
+            // 5b. 纹理引用硬阻断（服务层独立保护，不依赖 UI 警告；写入器同样硬拒绝）。
+            string textureBlock = CheckDocumentTextures(sourceDocument, "源模型");
+            if (textureBlock != null)
+            {
+                return AbortWithSnapshot(snapshot, BlockedPreview(
+                    ModelRepairStatus.WriterIncompatible,
+                    item,
+                    displayOutput,
+                    beforeReport,
+                    null,
+                    0,
+                    null,
+                    textureBlock,
+                    sourceDocument));
             }
 
             // 6. 解析选中的修复规则（保持注册表固定顺序）。
             List<IModelRepairRule> selectedRules = SelectRules(availableRules, selectedRuleIds, out string ruleSelectionError);
             if (ruleSelectionError != null)
             {
-                return BlockedPreview(
+                return AbortWithSnapshot(snapshot, BlockedPreview(
                     ModelRepairStatus.InvalidRequest,
                     item,
                     displayOutput,
@@ -653,7 +998,7 @@ namespace AssetRepairTool.Services
                     0,
                     null,
                     ruleSelectionError,
-                    sourceDocument);
+                    sourceDocument));
             }
 
             // 7. 输出路径预检。
@@ -662,7 +1007,7 @@ namespace AssetRepairTool.Services
             string outputError;
             if (!ValidateOutputPath(item.FullPath, outputPath, sourceDocument, out normalizedOutput, out outputStatus, out outputError))
             {
-                return BlockedPreview(
+                return AbortWithSnapshot(snapshot, BlockedPreview(
                     outputStatus,
                     item,
                     normalizedOutput,
@@ -671,7 +1016,7 @@ namespace AssetRepairTool.Services
                     0,
                     null,
                     outputError,
-                    sourceDocument);
+                    sourceDocument));
             }
 
             // 8. 在内存中顺序应用修复规则（深拷贝新文档，不修改 sourceDocument）。
@@ -688,7 +1033,7 @@ namespace AssetRepairTool.Services
                 }
                 catch (Exception ex)
                 {
-                    return BlockedPreview(
+                    return AbortWithSnapshot(snapshot, BlockedPreview(
                         ModelRepairStatus.RuleFailed,
                         item,
                         normalizedOutput,
@@ -697,7 +1042,7 @@ namespace AssetRepairTool.Services
                         totalRemoved,
                         null,
                         $"修复规则「{rule.DisplayName}」（{rule.RuleId}）执行异常：{ex.GetType().Name}: {ex.Message}",
-                        sourceDocument);
+                        sourceDocument));
                 }
 
                 if (ruleResult == null || !ruleResult.Success || ruleResult.Document == null)
@@ -705,7 +1050,7 @@ namespace AssetRepairTool.Services
                     string detail = ruleResult != null && !string.IsNullOrWhiteSpace(ruleResult.Message)
                         ? ruleResult.Message
                         : "规则未返回有效结果。";
-                    return BlockedPreview(
+                    return AbortWithSnapshot(snapshot, BlockedPreview(
                         ModelRepairStatus.RuleFailed,
                         item,
                         normalizedOutput,
@@ -714,7 +1059,7 @@ namespace AssetRepairTool.Services
                         totalRemoved,
                         null,
                         $"修复规则「{rule.DisplayName}」（{rule.RuleId}）执行失败：{detail}",
-                        sourceDocument);
+                        sourceDocument));
                 }
 
                 if (ruleResult.RemovedCount > 0)
@@ -728,7 +1073,7 @@ namespace AssetRepairTool.Services
 
             if (totalRemoved == 0)
             {
-                return BlockedPreview(
+                return AbortWithSnapshot(snapshot, BlockedPreview(
                     ModelRepairStatus.NoChanges,
                     item,
                     normalizedOutput,
@@ -737,7 +1082,7 @@ namespace AssetRepairTool.Services
                     0,
                     null,
                     "未发现可自动修复的问题（未使用顶点/UV/法线均为 0），不会生成修复文件。",
-                    sourceDocument);
+                    sourceDocument));
             }
 
             // 9. 非阻断提示（预期报告变化、写入器规范化、未修复问题）。
@@ -748,7 +1093,7 @@ namespace AssetRepairTool.Services
             string compatibilityError = ValidateDocumentForObjWriter(workingDocument);
             if (compatibilityError != null)
             {
-                return BlockedPreview(
+                return AbortWithSnapshot(snapshot, BlockedPreview(
                     ModelRepairStatus.WriterIncompatible,
                     item,
                     normalizedOutput,
@@ -757,14 +1102,14 @@ namespace AssetRepairTool.Services
                     totalRemoved,
                     warnings.AsReadOnly(),
                     "当前 OBJ 写入器无法无损写出修复后的模型：" + compatibilityError,
-                    sourceDocument);
+                    sourceDocument));
             }
 
             string mtlOutput = workingDocument.Materials.Count > 0
                 ? Path.Combine(Path.GetDirectoryName(normalizedOutput) ?? string.Empty, Path.GetFileNameWithoutExtension(normalizedOutput) + ".mtl")
                 : string.Empty;
 
-            return new ModelRepairPreview(
+            ModelRepairPreview readyPreview = new ModelRepairPreview(
                 item.Id,
                 item.FileName,
                 item.FullPath,
@@ -779,6 +1124,33 @@ namespace AssetRepairTool.Services
                 sourceDocument,
                 workingDocument,
                 mtlOutput);
+
+            var baseline = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (KeyValuePair<string, string> pair in snapshot.BaselineHashes)
+            {
+                baseline[pair.Key] = pair.Value;
+            }
+
+            if (retainSnapshotOnReady)
+            {
+                return new PreviewBuildResult
+                {
+                    Preview = readyPreview,
+                    Snapshot = snapshot,
+                    BaselineHashes = baseline
+                };
+            }
+
+            snapshot.Dispose();
+            if (snapshot.HasResidualFiles)
+            {
+                readyPreview = AppendPreviewWarning(
+                    readyPreview,
+                    "临时读取快照清理失败，可能残留：" + JoinPaths(snapshot.ResidualPaths) +
+                    (string.IsNullOrEmpty(snapshot.CleanupError) ? string.Empty : "（" + snapshot.CleanupError + "）"));
+            }
+
+            return new PreviewBuildResult { Preview = readyPreview };
         }
 
         private static ModelRepairPreview BlockedPreview(
@@ -908,20 +1280,6 @@ namespace AssetRepairTool.Services
                 warnings.Add("源文件无材质但声明了 mtllib 引用；写入器不会写出原 mtllib，mtllib_without_materials/mtl_not_parsed 等提示可能消失，属于预期规范化。");
             }
 
-            bool hasTextureReference = source.Textures.Count > 0;
-            for (int i = 0; i < source.Materials.Count && !hasTextureReference; i++)
-            {
-                if (source.Materials[i] != null && source.Materials[i].DiffuseTextureIndex >= 0)
-                {
-                    hasTextureReference = true;
-                }
-            }
-
-            if (hasTextureReference)
-            {
-                warnings.Add("当前 OBJ 写入器不导出纹理引用与贴图，修复输出不包含纹理关联。");
-            }
-
             if (beforeReport != null && beforeReport.WarningCount > 0)
             {
                 warnings.Add("修复前检测报告存在警告；本次修复仅清理未使用数据，其他警告（如退化面、缺失属性等）不会由本次修复处理，可能继续保留。");
@@ -1042,6 +1400,13 @@ namespace AssetRepairTool.Services
                 return false;
             }
 
+            string fileNameError;
+            if (!PathRealPathHelper.ValidateFileName(Path.GetFileName(fullOutput), out fileNameError))
+            {
+                error = $"输出文件名非法：{fileNameError}";
+                return false;
+            }
+
             string outputDir;
             try
             {
@@ -1073,7 +1438,8 @@ namespace AssetRepairTool.Services
 
             if (!string.IsNullOrEmpty(fullSource))
             {
-                if (string.Equals(fullOutput, fullSource, StringComparison.OrdinalIgnoreCase))
+                // 按系统真实路径比较，防止通过符号链接、目录联接（junction）或 8.3 短名绕过源文件/源目录保护。
+                if (PathRealPathHelper.AreSamePath(fullOutput, fullSource))
                 {
                     error = $"输出路径不能与源文件相同（禁止覆盖原始素材）：{fullOutput}";
                     return false;
@@ -1091,10 +1457,7 @@ namespace AssetRepairTool.Services
 
                 if (!string.IsNullOrEmpty(sourceDir))
                 {
-                    string normalizedOutputDir = TrimDirectory(outputDir);
-                    string normalizedSourceDir = TrimDirectory(sourceDir);
-                    if (string.Equals(normalizedOutputDir, normalizedSourceDir, StringComparison.OrdinalIgnoreCase) ||
-                        normalizedOutputDir.StartsWith(normalizedSourceDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                    if (PathRealPathHelper.IsSameOrInsideDirectory(outputDir, sourceDir))
                     {
                         error = $"输出目录不能与源素材所在目录相同或位于其子目录中：{outputDir}（源目录：{sourceDir}），请另选独立输出目录。";
                         return false;
@@ -1116,6 +1479,13 @@ namespace AssetRepairTool.Services
                 if (ContainsUnsafeMtlNameChar(mtlName))
                 {
                     error = $"输出文件名包含空白字符或 '#'，无法安全生成可重新解析的 mtllib 引用：{mtlName}，请修改输出文件名。";
+                    return false;
+                }
+
+                string mtlNameError;
+                if (!PathRealPathHelper.ValidateFileName(mtlName, out mtlNameError))
+                {
+                    error = $"配套材质库文件名非法：{mtlNameError}";
                     return false;
                 }
 
@@ -1152,12 +1522,6 @@ namespace AssetRepairTool.Services
             return false;
         }
 
-        private static string TrimDirectory(string dir)
-        {
-            string full = Path.GetFullPath(dir);
-            return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        }
-
         // ------------------------------------------------------------------ 写入器文档兼容性预检（只读镜像现有 ObjWriter 校验规则，不修改写入器）
 
         private static string ValidateDocumentForObjWriter(ModelDocument document)
@@ -1181,6 +1545,12 @@ namespace AssetRepairTool.Services
             if (mesh.Positions.Count == 0 && mesh.Faces.Count == 0)
             {
                 return "模型文档为空：网格中没有顶点或面数据，拒绝导出空 OBJ。";
+            }
+
+            string textureBlock = CheckDocumentTextures(document, "修复后的模型");
+            if (textureBlock != null)
+            {
+                return textureBlock;
             }
 
             for (int i = 0; i < mesh.Positions.Count; i++)
@@ -1394,6 +1764,34 @@ namespace AssetRepairTool.Services
             return null;
         }
 
+        /// <summary>
+        /// 纹理引用硬阻断：只要文档含纹理列表或任一材质引用纹理（当前 OBJ 写入器不导出纹理与贴图，
+        /// 无法保证纹理信息保真），服务层即阻止修复，独立于 UI 警告。
+        /// </summary>
+        private static string CheckDocumentTextures(ModelDocument document, string label)
+        {
+            if (document == null)
+            {
+                return null;
+            }
+
+            if (document.Textures.Count > 0)
+            {
+                return $"{label}包含 {document.Textures.Count} 个纹理引用（当前 OBJ 写入器不导出纹理与贴图，无法无损写出），已阻止自动修复。";
+            }
+
+            for (int i = 0; i < document.Materials.Count; i++)
+            {
+                ModelMaterial material = document.Materials[i];
+                if (material != null && material.DiffuseTextureIndex >= 0)
+                {
+                    return $"{label}材质 #{i}（{material.Name}）引用了纹理（DiffuseTextureIndex={material.DiffuseTextureIndex}；当前 OBJ 写入器不导出纹理与贴图，无法无损写出），已阻止自动修复。";
+                }
+            }
+
+            return null;
+        }
+
         private static string ValidateObjName(string name, string label, bool allowEmpty)
         {
             if (name == null)
@@ -1431,67 +1829,38 @@ namespace AssetRepairTool.Services
                    !float.IsNaN(value.Z) && !float.IsInfinity(value.Z);
         }
 
-        // ------------------------------------------------------------------ 源文件保护指纹
+        // ------------------------------------------------------------------ 源文件保护与输出文件身份
 
-        private static Dictionary<string, string> CaptureProtectedHashes(string sourcePath, ModelDocument sourceDocument, out string error)
+        private sealed class ProtectedFileIdentity
         {
-            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            error = null;
-            try
-            {
-                string fullSource = Path.GetFullPath(sourcePath);
-                if (!File.Exists(fullSource))
-                {
-                    error = $"源文件不存在：{fullSource}";
-                    return result;
-                }
-
-                result[fullSource] = ComputeSha256(fullSource);
-
-                string sourceDir = Path.GetDirectoryName(fullSource);
-                if (sourceDocument != null && !string.IsNullOrEmpty(sourceDir))
-                {
-                    for (int i = 0; i < sourceDocument.MaterialLibraryReferences.Count; i++)
-                    {
-                        string reference = sourceDocument.MaterialLibraryReferences[i];
-                        if (string.IsNullOrWhiteSpace(reference))
-                        {
-                            continue;
-                        }
-
-                        try
-                        {
-                            string candidate = Path.IsPathRooted(reference) ? reference : Path.Combine(sourceDir, reference);
-                            string fullReference = Path.GetFullPath(candidate);
-                            if (File.Exists(fullReference) && !result.ContainsKey(fullReference))
-                            {
-                                result[fullReference] = ComputeSha256(fullReference);
-                            }
-                        }
-                        catch (Exception)
-                        {
-                            // 无法解析的 mtllib 引用不参与指纹校验（写入器不会触碰源 MTL）。
-                        }
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                error = $"读取源文件失败：{ex.Message}";
-            }
-
-            return result;
+            public string Path;
+            public bool Available;
+            public long Length;
+            public string Sha256;
+            public string Detail;
         }
 
-        private static bool ProtectedFilesUnchanged(Dictionary<string, string> expectedHashes, out string changedPath)
+        private static bool VerifyLiveAgainstBaseline(
+            IReadOnlyDictionary<string, string> baseline,
+            out string changedPath,
+            out string error)
         {
-            foreach (KeyValuePair<string, string> pair in expectedHashes)
+            changedPath = string.Empty;
+            error = null;
+            if (baseline == null || baseline.Count == 0)
+            {
+                error = "未记录源文件基线哈希，无法校验源文件状态。";
+                return false;
+            }
+
+            foreach (KeyValuePair<string, string> pair in baseline)
             {
                 try
                 {
                     if (!File.Exists(pair.Key))
                     {
                         changedPath = pair.Key;
+                        error = $"源文件不存在：{pair.Key}";
                         return false;
                     }
 
@@ -1499,18 +1868,50 @@ namespace AssetRepairTool.Services
                     if (!string.Equals(actual, pair.Value, StringComparison.OrdinalIgnoreCase))
                     {
                         changedPath = pair.Key;
+                        error = $"源文件内容已变化：{pair.Key}";
                         return false;
                     }
                 }
-                catch (Exception)
+                catch (Exception ex)
                 {
                     changedPath = pair.Key;
+                    error = $"无法读取源文件状态（{pair.Key}）：{ex.Message}";
                     return false;
                 }
             }
 
-            changedPath = string.Empty;
             return true;
+        }
+
+        /// <summary>记录本次写入成功后输出文件的身份（长度 + SHA-256）；无法读取时 Available=false 并记录原因。</summary>
+        private static ProtectedFileIdentity CaptureFileIdentity(string path)
+        {
+            var identity = new ProtectedFileIdentity { Path = path ?? string.Empty };
+            if (string.IsNullOrEmpty(path))
+            {
+                identity.Detail = "输出路径为空";
+                return identity;
+            }
+
+            try
+            {
+                if (!File.Exists(path))
+                {
+                    identity.Detail = "写入成功后未找到输出文件";
+                    return identity;
+                }
+
+                identity.Length = new FileInfo(path).Length;
+                identity.Sha256 = ComputeSha256ForIdentity(path);
+                identity.Available = true;
+            }
+            catch (Exception ex)
+            {
+                identity.Available = false;
+                identity.Detail = $"{ex.GetType().Name}: {ex.Message}";
+            }
+
+            return identity;
         }
 
         private static string ComputeSha256(string path)
@@ -1527,6 +1928,41 @@ namespace AssetRepairTool.Services
 
                 return builder.ToString();
             }
+        }
+
+        private static string ComputeSha256ForIdentity(string path)
+        {
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(stream);
+                var builder = new StringBuilder(hash.Length * 2);
+                for (int i = 0; i < hash.Length; i++)
+                {
+                    builder.Append(hash[i].ToString("x2", CultureInfo.InvariantCulture));
+                }
+
+                return builder.ToString();
+            }
+        }
+
+        private static string JoinPaths(IReadOnlyList<string> paths)
+        {
+            if (paths == null || paths.Count == 0)
+            {
+                return "（路径未记录）";
+            }
+
+            var list = new List<string>();
+            for (int i = 0; i < paths.Count; i++)
+            {
+                if (!string.IsNullOrWhiteSpace(paths[i]) && !list.Contains(paths[i]))
+                {
+                    list.Add(paths[i]);
+                }
+            }
+
+            return list.Count == 0 ? "（路径未记录）" : string.Join("；", list);
         }
 
         // ------------------------------------------------------------------ 修复后校验
@@ -1772,6 +2208,141 @@ namespace AssetRepairTool.Services
             return true;
         }
 
+        /// <summary>
+        /// 校验配套材质库是否与修复后文档构成完整交付单元：
+        /// - 文档无材质：输出 OBJ 不得含任何 mtllib 引用，重新读取也不得出现材质；
+        /// - 文档有材质：输出 OBJ 的 mtllib 必须且只能是预期输出 MTL 文件名；MTL 文件必须存在且通过最小 MTL 严格解析
+        ///   （仅支持 newmtl + Kd）；材质数量、名称、顺序、Kd 数值必须与修复后文档完全一致；
+        ///   输出 OBJ 中 usemtl 形成的材质序列必须与 MTL 定义一致（所有引用均可对应）。
+        /// </summary>
+        private static bool VerifyOutputMaterialLibrary(
+            ModelDocument repairedDocument,
+            ModelDocument rereadDocument,
+            string expectedMtlPath,
+            out string error)
+        {
+            error = null;
+            if (rereadDocument == null)
+            {
+                error = "缺少重新读取的输出文档。";
+                return false;
+            }
+
+            int expectedCount = repairedDocument != null ? repairedDocument.Materials.Count : 0;
+            if (expectedCount == 0)
+            {
+                if (rereadDocument.MaterialLibraryReferences.Count > 0)
+                {
+                    error = "修复后文档无材质，但输出 OBJ 声明了 mtllib 引用：" + string.Join("、", rereadDocument.MaterialLibraryReferences);
+                    return false;
+                }
+
+                if (rereadDocument.Materials.Count > 0)
+                {
+                    error = $"修复后文档无材质，但重新读取的输出 OBJ 出现 {rereadDocument.Materials.Count} 个材质定义。";
+                    return false;
+                }
+
+                return true;
+            }
+
+            string expectedMtlName = string.IsNullOrEmpty(expectedMtlPath) ? string.Empty : Path.GetFileName(expectedMtlPath);
+            if (expectedMtlName.Length == 0)
+            {
+                error = "修复后文档含材质，但缺少预期配套 MTL 路径。";
+                return false;
+            }
+
+            // 1. 输出 OBJ 只能引用预期输出 MTL。
+            if (rereadDocument.MaterialLibraryReferences.Count != 1 ||
+                !string.Equals((rereadDocument.MaterialLibraryReferences[0] ?? string.Empty).Trim(), expectedMtlName, StringComparison.Ordinal))
+            {
+                string actual = rereadDocument.MaterialLibraryReferences.Count == 0
+                    ? "无"
+                    : string.Join("、", rereadDocument.MaterialLibraryReferences);
+                error = $"输出 OBJ 的 mtllib 引用必须且只能是预期配套材质库「{expectedMtlName}」，实际：{actual}。";
+                return false;
+            }
+
+            // 2. MTL 必须存在、可读且通过最小 MTL 严格解析。
+            if (Directory.Exists(expectedMtlPath))
+            {
+                error = $"配套 MTL 路径是目录：{expectedMtlPath}";
+                return false;
+            }
+
+            if (!File.Exists(expectedMtlPath))
+            {
+                error = $"配套 MTL 文件不存在：{expectedMtlPath}";
+                return false;
+            }
+
+            ObjMtlReadResult mtlRead = ObjMtlReader.Read(expectedMtlPath);
+            if (!mtlRead.Success || mtlRead.Document == null)
+            {
+                error = $"配套 MTL 校验失败（{mtlRead.ErrorCode}）：{mtlRead.Message}";
+                return false;
+            }
+
+            // 3. 材质数量、名称、顺序与 Kd 数值必须与修复后文档一致。
+            List<ObjMtlMaterial> mtlMaterials = mtlRead.Document.Materials;
+            if (mtlMaterials.Count != expectedCount)
+            {
+                error = $"配套 MTL 材质数量（{mtlMaterials.Count}）与修复后文档材质数量（{expectedCount}）不一致。";
+                return false;
+            }
+
+            for (int i = 0; i < expectedCount; i++)
+            {
+                ModelMaterial expected = repairedDocument.Materials[i];
+                ObjMtlMaterial actual = mtlMaterials[i];
+                if (expected == null)
+                {
+                    error = $"修复后文档材质 #{i} 为空。";
+                    return false;
+                }
+
+                if (actual == null || !string.Equals(actual.Name, expected.Name, StringComparison.Ordinal))
+                {
+                    error = $"配套 MTL 材质 #{i} 名称不一致（期望「{expected.Name}」，实际「{(actual != null ? actual.Name : "缺失")}」）。";
+                    return false;
+                }
+
+                if (actual.DiffuseColor.X != expected.DiffuseColor.X ||
+                    actual.DiffuseColor.Y != expected.DiffuseColor.Y ||
+                    actual.DiffuseColor.Z != expected.DiffuseColor.Z)
+                {
+                    error = $"配套 MTL 材质 #{i}（{expected.Name}）的 Kd 数值不一致（期望 {expected.DiffuseColor}，实际 {actual.DiffuseColor}）。";
+                    return false;
+                }
+            }
+
+            // 4. 输出 OBJ 的 usemtl 引用序列必须与 MTL 定义一致（所有材质引用均可对应）。
+            if (rereadDocument.Materials.Count != mtlMaterials.Count)
+            {
+                error = $"输出 OBJ 的 usemtl 材质数量（{rereadDocument.Materials.Count}）与配套 MTL 材质数量（{mtlMaterials.Count}）不一致（存在无法对应的 usemtl 或漏写材质）。";
+                return false;
+            }
+
+            for (int i = 0; i < mtlMaterials.Count; i++)
+            {
+                ModelMaterial used = rereadDocument.Materials[i];
+                if (used == null || !string.Equals(used.Name, mtlMaterials[i].Name, StringComparison.Ordinal))
+                {
+                    error = $"输出 OBJ 的 usemtl 材质 #{i}（{(used != null ? used.Name : "缺失")}）与配套 MTL 材质 #{i}（{mtlMaterials[i].Name}）不一致。";
+                    return false;
+                }
+
+                if (!string.Equals(used.Name, repairedDocument.Materials[i].Name, StringComparison.Ordinal))
+                {
+                    error = $"输出 OBJ 的 usemtl 材质 #{i}（{used.Name}）与修复后文档材质 #{i}（{repairedDocument.Materials[i].Name}）不一致。";
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
         private static bool CompareRepairReports(
             ModelInspectionReport before,
             ModelInspectionReport after,
@@ -1948,42 +2519,96 @@ namespace AssetRepairTool.Services
             }
         }
 
-        private static string CleanupOutputs(string outputPath, string mtlOutputPath, out bool attempted, out bool succeeded)
+        /// <summary>
+        /// 清理本次写入成功后生成的输出文件：删除前校验文件身份（长度 + SHA-256），
+        /// 若文件已被外部修改/替换则不删除并记入残留；不触碰任何非本次生成的文件。
+        /// </summary>
+        private static void CleanupOutputs(
+            IReadOnlyList<ProtectedFileIdentity> identities,
+            out List<string> residualPaths,
+            out bool attempted,
+            out bool succeeded,
+            out string error)
         {
+            residualPaths = new List<string>();
             attempted = false;
             succeeded = true;
             var errors = new List<string>();
-            TryDeleteOutputFile(outputPath, ref attempted, ref succeeded, errors);
-            if (!string.IsNullOrEmpty(mtlOutputPath) &&
-                !string.Equals(mtlOutputPath, outputPath, StringComparison.OrdinalIgnoreCase))
+            if (identities == null)
             {
-                TryDeleteOutputFile(mtlOutputPath, ref attempted, ref succeeded, errors);
-            }
-
-            return string.Join("；", errors);
-        }
-
-        private static void TryDeleteOutputFile(string path, ref bool attempted, ref bool succeeded, List<string> errors)
-        {
-            if (string.IsNullOrEmpty(path) || !File.Exists(path))
-            {
+                error = string.Empty;
                 return;
             }
 
-            attempted = true;
-            try
+            for (int i = 0; i < identities.Count; i++)
             {
-                File.Delete(path);
-                if (File.Exists(path))
+                ProtectedFileIdentity identity = identities[i];
+                if (identity == null || string.IsNullOrEmpty(identity.Path))
                 {
+                    continue;
+                }
+
+                string path = identity.Path;
+                try
+                {
+                    if (!File.Exists(path))
+                    {
+                        continue;
+                    }
+
+                    attempted = true;
+                    if (identity.Available)
+                    {
+                        long actualLength;
+                        string actualSha;
+                        try
+                        {
+                            actualLength = new FileInfo(path).Length;
+                            actualSha = ComputeSha256ForIdentity(path);
+                        }
+                        catch (Exception ex)
+                        {
+                            succeeded = false;
+                            AddResidual(residualPaths, path);
+                            errors.Add($"{path}：无法校验文件身份，未删除（{ex.Message}）");
+                            continue;
+                        }
+
+                        if (actualLength != identity.Length ||
+                            !string.Equals(actualSha, identity.Sha256, StringComparison.OrdinalIgnoreCase))
+                        {
+                            succeeded = false;
+                            AddResidual(residualPaths, path);
+                            errors.Add($"{path}：文件已被外部修改或替换，未删除");
+                            continue;
+                        }
+                    }
+
+                    File.Delete(path);
+                    if (File.Exists(path))
+                    {
+                        succeeded = false;
+                        AddResidual(residualPaths, path);
+                        errors.Add($"{path} 仍存在");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    attempted = true;
                     succeeded = false;
-                    errors.Add($"{path} 仍存在");
+                    AddResidual(residualPaths, path);
+                    errors.Add($"{path}：{ex.Message}");
                 }
             }
-            catch (Exception ex)
+
+            error = string.Join("；", errors);
+        }
+
+        private static void AddResidual(List<string> residual, string path)
+        {
+            if (!string.IsNullOrEmpty(path) && !residual.Contains(path))
             {
-                succeeded = false;
-                errors.Add($"{path}：{ex.Message}");
+                residual.Add(path);
             }
         }
 
@@ -2019,7 +2644,12 @@ namespace AssetRepairTool.Services
             bool cleanupAttempted,
             bool cleanupSucceeded,
             string failureReason,
-            string summary)
+            string summary,
+            bool writeRollbackAttempted = false,
+            bool writeRollbackSucceeded = true,
+            bool originalFilesRestored = true,
+            IReadOnlyList<string> residualPaths = null,
+            string transactionDetail = "")
         {
             return new ModelRepairResult(
                 status,
@@ -2040,7 +2670,12 @@ namespace AssetRepairTool.Services
                 cleanupAttempted,
                 cleanupSucceeded,
                 failureReason,
-                summary);
+                summary,
+                writeRollbackAttempted,
+                writeRollbackSucceeded,
+                originalFilesRestored,
+                residualPaths,
+                transactionDetail);
         }
     }
 }

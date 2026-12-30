@@ -897,7 +897,10 @@ namespace AssetRepairTool.Modules
                     _result.CleanupAttempted,
                     _result.CleanupSucceeded,
                     _result.OutputPath,
-                    _result.MaterialLibraryOutputPath);
+                    _result.MaterialLibraryOutputPath,
+                    _result.ResidualPaths,
+                    _result.WriteRollbackAttempted,
+                    _result.WriteRollbackSucceeded);
             }
         }
 
@@ -1019,11 +1022,50 @@ namespace AssetRepairTool.Modules
             string outputPath,
             string mtlPath)
         {
+            return FormatCleanupText(success, cleanupAttempted, cleanupSucceeded, outputPath, mtlPath, null, false, true);
+        }
+
+        /// <summary>
+        /// 失败后的输出清理/回滚说明（带写入事务诊断）：
+        /// - 成功：输出保留（可附临时/备份残留提示）；
+        /// - 写入回滚成功/失败分别提示，失败时列出残留路径；
+        /// - 校验失败后清理成功/失败分别提示，失败时列出残留路径（优先使用结构化 ResidualPaths）。
+        /// </summary>
+        public static string FormatCleanupText(
+            bool success,
+            bool cleanupAttempted,
+            bool cleanupSucceeded,
+            string outputPath,
+            string mtlPath,
+            IReadOnlyList<string> residualPaths,
+            bool rollbackAttempted,
+            bool rollbackSucceeded)
+        {
+            var residual = CollectResidual(residualPaths);
             if (success)
             {
-                return string.IsNullOrWhiteSpace(mtlPath)
+                string text = string.IsNullOrWhiteSpace(mtlPath)
                     ? "修复成功，输出文件已保留。"
                     : $"修复成功，输出文件已保留（含配套材质库：{mtlPath}）。";
+                if (residual.Count > 0)
+                {
+                    text += " 注意：临时/备份文件清理失败，可能残留：" + string.Join("；", residual) + "，请手动检查。";
+                }
+
+                return text;
+            }
+
+            if (rollbackAttempted)
+            {
+                if (rollbackSucceeded && residual.Count == 0)
+                {
+                    return "写入失败，已回滚本次写入（已删除本次提交的文件并恢复备份），未留下半成品。";
+                }
+
+                string rollbackResidual = residual.Count > 0
+                    ? string.Join("；", residual)
+                    : "（路径未记录，请手动检查输出目录）";
+                return "写入回滚失败，可能残留文件：" + rollbackResidual + "，请手动检查并删除。";
             }
 
             if (cleanupAttempted)
@@ -1033,25 +1075,69 @@ namespace AssetRepairTool.Modules
                     return "已清理本次生成的输出文件，未留下半成品。";
                 }
 
-                var residual = new List<string>();
-                if (!string.IsNullOrWhiteSpace(outputPath))
-                {
-                    residual.Add(outputPath);
-                }
-
-                if (!string.IsNullOrWhiteSpace(mtlPath) &&
-                    !string.Equals(mtlPath, outputPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    residual.Add(mtlPath);
-                }
-
-                string residualText = residual.Count > 0
-                    ? string.Join("；", residual)
+                var list = residual.Count > 0 ? residual : BuildResidual(outputPath, mtlPath);
+                string residualText = list.Count > 0
+                    ? string.Join("；", list)
                     : "（路径未记录，请手动检查输出目录）";
                 return "清理失败，可能残留文件：" + residualText + "，请手动检查并删除。";
             }
 
+            if (residual.Count > 0)
+            {
+                return "可能残留文件：" + string.Join("；", residual) + "，请手动检查并删除。";
+            }
+
             return "未生成本次输出文件，无需清理。";
+        }
+
+        private static List<string> CollectResidual(IReadOnlyList<string> residualPaths)
+        {
+            var list = new List<string>();
+            if (residualPaths == null)
+            {
+                return list;
+            }
+
+            for (int i = 0; i < residualPaths.Count; i++)
+            {
+                string path = residualPaths[i];
+                if (!string.IsNullOrWhiteSpace(path) && !ContainsPath(list, path))
+                {
+                    list.Add(path);
+                }
+            }
+
+            return list;
+        }
+
+        private static List<string> BuildResidual(string outputPath, string mtlPath)
+        {
+            var residual = new List<string>();
+            if (!string.IsNullOrWhiteSpace(outputPath))
+            {
+                residual.Add(outputPath);
+            }
+
+            if (!string.IsNullOrWhiteSpace(mtlPath) &&
+                !string.Equals(mtlPath, outputPath, StringComparison.OrdinalIgnoreCase))
+            {
+                residual.Add(mtlPath);
+            }
+
+            return residual;
+        }
+
+        private static bool ContainsPath(List<string> list, string path)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (string.Equals(list[i], path, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         /// <summary>执行异常中断时的清理说明（无法确认输出状态时如实提示手动检查）。</summary>

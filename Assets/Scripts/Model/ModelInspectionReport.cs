@@ -203,6 +203,19 @@ namespace AssetRepairTool.Model
                 issues: new[] { issue });
         }
 
+        /// <summary>返回仅文件路径不同的报告副本（用于把基于临时快照的检测结果映射回原始源文件路径）。</summary>
+        public ModelInspectionReport WithFilePath(string filePath)
+        {
+            return new ModelInspectionReport(
+                FormatId,
+                filePath ?? string.Empty,
+                Capabilities,
+                InspectionSupported,
+                ErrorCode,
+                Summary,
+                _issues);
+        }
+
         private static ModelInspectionIssue[] MaterializeIssues(IEnumerable<ModelInspectionIssue> issues)
         {
             if (issues == null)

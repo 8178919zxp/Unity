@@ -925,12 +925,6 @@ namespace AssetRepairTool.Model
 
         private static class ObjWriter
         {
-            private sealed class CommitTarget
-            {
-                public string TempPath;
-                public string FinalPath;
-            }
-
             public static ModelWriteResult Export(ModelDocument document, string outputPath, ModelWriteOptions options)
             {
                 if (document == null)
@@ -969,6 +963,12 @@ namespace AssetRepairTool.Model
                 if (string.IsNullOrEmpty(outputDir) || !Directory.Exists(outputDir))
                 {
                     return ModelWriteResult.Failed(ModelErrorCode.InvalidOutputPath, $"OBJ 输出目录不存在：{outputDir}");
+                }
+
+                string outputNameError;
+                if (!PathRealPathHelper.ValidateFileName(Path.GetFileName(fullOutputPath), out outputNameError))
+                {
+                    return ModelWriteResult.Failed(ModelErrorCode.InvalidOutputPath, $"OBJ 输出文件名非法：{outputNameError}");
                 }
 
                 string sourceGuardError = CheckSourceProtection(document, fullOutputPath, outputDir);
@@ -1013,44 +1013,73 @@ namespace AssetRepairTool.Model
                 string token = Guid.NewGuid().ToString("N");
                 string tempObj = Path.Combine(outputDir, "." + Path.GetFileName(fullOutputPath) + "." + token + ".tmpobj");
                 string tempMtl = needMtl ? Path.Combine(outputDir, "." + mtlFileName + "." + token + ".tmpmtl") : null;
-
-                try
+                var cleanupTempPaths = new List<string> { tempObj };
+                if (tempMtl != null)
                 {
-                    string writeError;
-                    if (!WriteObjTextFile(tempObj, document, needMtl, mtlFileName, out writeError))
-                    {
-                        return ModelWriteResult.Failed(ModelErrorCode.IoError, writeError);
-                    }
-
-                    if (needMtl && !WriteMtlTextFile(tempMtl, document, out writeError))
-                    {
-                        return ModelWriteResult.Failed(ModelErrorCode.IoError, writeError);
-                    }
-
-                    var targets = new List<CommitTarget>();
-                    if (needMtl)
-                    {
-                        targets.Add(new CommitTarget { TempPath = tempMtl, FinalPath = mtlFullPath });
-                    }
-
-                    targets.Add(new CommitTarget { TempPath = tempObj, FinalPath = fullOutputPath });
-
-                    if (!TryCommit(targets, effectiveOptions.AllowOverwrite, out ModelErrorCode commitCode, out string commitError))
-                    {
-                        return ModelWriteResult.Failed(commitCode, commitError);
-                    }
-
-                    string message = BuildSuccessMessage(document, fullOutputPath, needMtl, mtlFileName);
-                    return ModelWriteResult.Succeeded(fullOutputPath, message);
+                    cleanupTempPaths.Add(tempMtl);
                 }
-                finally
+
+                var transaction = new ObjFileCommitTransaction();
+                string writeError;
+                if (!WriteObjTextFile(tempObj, document, needMtl, mtlFileName, out writeError))
                 {
-                    TryDelete(tempObj);
-                    if (tempMtl != null)
-                    {
-                        TryDelete(tempMtl);
-                    }
+                    return FailedWithTempCleanup(transaction, cleanupTempPaths, ModelErrorCode.IoError, writeError);
                 }
+
+                if (needMtl && !WriteMtlTextFile(tempMtl, document, out writeError))
+                {
+                    return FailedWithTempCleanup(transaction, cleanupTempPaths, ModelErrorCode.IoError, writeError);
+                }
+
+                var targets = new List<ObjCommitTarget>();
+                if (needMtl)
+                {
+                    targets.Add(new ObjCommitTarget(tempMtl, mtlFullPath));
+                }
+
+                targets.Add(new ObjCommitTarget(tempObj, fullOutputPath));
+
+                ObjCommitOutcome outcome = transaction.Commit(targets, effectiveOptions.AllowOverwrite, cleanupTempPaths);
+                if (!outcome.Success)
+                {
+                    return ModelWriteResult.Failed(
+                        outcome.ErrorCode,
+                        outcome.Message,
+                        outcome.RollbackAttempted,
+                        outcome.RollbackSucceeded,
+                        outcome.OriginalFilesRestored,
+                        outcome.ResidualPaths,
+                        outcome.TransactionDetail);
+                }
+
+                string message = BuildSuccessMessage(document, fullOutputPath, needMtl, mtlFileName);
+                if (outcome.ResidualPaths.Count > 0 || !string.IsNullOrEmpty(outcome.TransactionDetail))
+                {
+                    return ModelWriteResult.SucceededWithDiagnostics(
+                        fullOutputPath,
+                        message,
+                        outcome.ResidualPaths,
+                        outcome.TransactionDetail);
+                }
+
+                return ModelWriteResult.Succeeded(fullOutputPath, message);
+            }
+
+            private static ModelWriteResult FailedWithTempCleanup(
+                ObjFileCommitTransaction transaction,
+                IReadOnlyList<string> cleanupTempPaths,
+                ModelErrorCode errorCode,
+                string message)
+            {
+                ObjCleanupReport cleanup = transaction.CleanupCreatedFiles(cleanupTempPaths);
+                return ModelWriteResult.Failed(
+                    errorCode,
+                    message,
+                    rollbackAttempted: false,
+                    rollbackSucceeded: cleanup.AllDeleted,
+                    originalFilesRestored: true,
+                    residualPaths: cleanup.ResidualPaths,
+                    transactionDetail: cleanup.Detail);
             }
 
             // -------------------------- 路径与文档校验
@@ -1072,7 +1101,8 @@ namespace AssetRepairTool.Model
                     return null;
                 }
 
-                if (string.Equals(fullOutputPath, fullSource, StringComparison.OrdinalIgnoreCase))
+                // 按系统真实路径比较，防止通过符号链接、目录联接或 8.3 短名绕过源文件/源目录保护。
+                if (PathRealPathHelper.AreSamePath(fullOutputPath, fullSource))
                 {
                     return $"输出路径不能与源素材文件相同（禁止覆盖原始素材）：{fullOutputPath}";
                 }
@@ -1089,10 +1119,7 @@ namespace AssetRepairTool.Model
 
                 if (!string.IsNullOrEmpty(sourceDir))
                 {
-                    string normalizedOutputDir = NormalizeDirectory(outputDir);
-                    string normalizedSourceDir = NormalizeDirectory(sourceDir);
-                    if (string.Equals(normalizedOutputDir, normalizedSourceDir, StringComparison.OrdinalIgnoreCase) ||
-                        normalizedOutputDir.StartsWith(normalizedSourceDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                    if (PathRealPathHelper.IsSameOrInsideDirectory(outputDir, sourceDir))
                     {
                         return $"输出目录不能与源素材所在目录相同或位于其子目录中：{outputDir}（源目录：{sourceDir}），请另选独立输出目录。";
                     }
@@ -1113,12 +1140,6 @@ namespace AssetRepairTool.Model
                 }
 
                 return false;
-            }
-
-            private static string NormalizeDirectory(string dir)
-            {
-                string full = Path.GetFullPath(dir);
-                return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             }
 
             private static string ValidateDocument(ModelDocument document)
@@ -1215,7 +1236,13 @@ namespace AssetRepairTool.Model
                     }
                 }
 
-                // 材质列表：名称唯一且非空；纹理下标必须有效（纹理本身不导出）。
+                // 纹理引用：当前写入器不导出纹理与贴图，无法无损写出，必须硬拒绝（不能静默丢失）。
+                if (document.Textures.Count > 0)
+                {
+                    return $"模型包含 {document.Textures.Count} 个纹理引用（当前 OBJ 写入器不导出纹理与贴图，无法无损写出），已拒绝导出。";
+                }
+
+                // 材质列表：名称唯一且非空；任何纹理引用都必须拒绝。
                 var materialNames = new HashSet<string>(StringComparer.Ordinal);
                 for (int i = 0; i < document.Materials.Count; i++)
                 {
@@ -1247,9 +1274,9 @@ namespace AssetRepairTool.Model
                         return $"材质 #{i}（{material.Name}）的 DiffuseTextureIndex={textureIndex} 超出纹理列表范围（{document.Textures.Count}）。";
                     }
 
-                    if (textureIndex >= 0 && document.Textures[textureIndex] == null)
+                    if (textureIndex >= 0)
                     {
-                        return $"材质 #{i}（{material.Name}）引用的纹理 #{textureIndex} 为 null。";
+                        return $"材质 #{i}（{material.Name}）引用了纹理（DiffuseTextureIndex={textureIndex}；当前 OBJ 写入器不导出纹理与贴图，无法无损写出），已拒绝导出。";
                     }
                 }
 
@@ -1621,112 +1648,7 @@ namespace AssetRepairTool.Model
                 return value.ToString("G9", CultureInfo.InvariantCulture);
             }
 
-            // -------------------------- 临时文件提交（失败回滚，避免半成品）
-
-            private static bool TryCommit(List<CommitTarget> targets, bool allowOverwrite, out ModelErrorCode errorCode, out string error)
-            {
-                errorCode = ModelErrorCode.None;
-                error = null;
-                var backups = new List<CommitTarget>();
-                var committed = new List<string>();
-
-                try
-                {
-                    for (int i = 0; i < targets.Count; i++)
-                    {
-                        string finalPath = targets[i].FinalPath;
-                        if (!File.Exists(finalPath))
-                        {
-                            continue;
-                        }
-
-                        if (!allowOverwrite)
-                        {
-                            errorCode = ModelErrorCode.OutputFileExists;
-                            error = $"输出文件已存在且未允许覆盖：{finalPath}";
-                            Rollback(backups, committed);
-                            return false;
-                        }
-
-                        string backupPath = finalPath + ".bak-" + Guid.NewGuid().ToString("N");
-                        File.Move(finalPath, backupPath);
-                        backups.Add(new CommitTarget { TempPath = backupPath, FinalPath = finalPath });
-                    }
-
-                    for (int i = 0; i < targets.Count; i++)
-                    {
-                        File.Move(targets[i].TempPath, targets[i].FinalPath);
-                        committed.Add(targets[i].FinalPath);
-                    }
-
-                    for (int i = 0; i < backups.Count; i++)
-                    {
-                        TryDelete(backups[i].TempPath);
-                    }
-
-                    return true;
-                }
-                catch (Exception ex)
-                {
-                    errorCode = ModelErrorCode.IoError;
-                    error = $"提交输出文件失败：{ex.Message}";
-                    Rollback(backups, committed);
-                    return false;
-                }
-            }
-
-            private static void Rollback(List<CommitTarget> backups, List<string> committed)
-            {
-                for (int i = committed.Count - 1; i >= 0; i--)
-                {
-                    try
-                    {
-                        if (File.Exists(committed[i]))
-                        {
-                            File.Delete(committed[i]);
-                        }
-                    }
-                    catch (Exception)
-                    {
-                        // 回滚尽力而为，不覆盖原始错误信息。
-                    }
-                }
-
-                for (int i = backups.Count - 1; i >= 0; i--)
-                {
-                    try
-                    {
-                        if (File.Exists(backups[i].TempPath))
-                        {
-                            File.Move(backups[i].TempPath, backups[i].FinalPath);
-                        }
-                    }
-                    catch (Exception)
-                    {
-                        // 回滚尽力而为。
-                    }
-                }
-            }
-
-            private static void TryDelete(string path)
-            {
-                if (string.IsNullOrEmpty(path))
-                {
-                    return;
-                }
-
-                try
-                {
-                    if (File.Exists(path))
-                    {
-                        File.Delete(path);
-                    }
-                }
-                catch (Exception)
-                {
-                    // 清理临时文件失败不影响主结果。
-                }
-            }
+            // -------------------------- 提交事务见 ObjWriteTransaction（失败回滚、身份校验清理与结构化诊断）
 
             private static string BuildSuccessMessage(ModelDocument document, string fullOutputPath, bool needMtl, string mtlFileName)
             {
@@ -1760,24 +1682,6 @@ namespace AssetRepairTool.Model
                     {
                         builder.Append("文档无材质，未写出 mtllib，避免引用不存在的材质库文件。");
                     }
-                }
-
-                bool hasTextureReferences = document.Textures.Count > 0;
-                if (!hasTextureReferences)
-                {
-                    for (int i = 0; i < document.Materials.Count; i++)
-                    {
-                        if (document.Materials[i].DiffuseTextureIndex >= 0)
-                        {
-                            hasTextureReferences = true;
-                            break;
-                        }
-                    }
-                }
-
-                if (hasTextureReferences)
-                {
-                    builder.Append(" 纹理引用/纹理列表未导出（当前不支持 MTL 内容解析与纹理复制）。");
                 }
 
                 return builder.ToString();
