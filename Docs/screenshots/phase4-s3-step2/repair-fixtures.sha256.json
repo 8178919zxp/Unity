@@ -1,0 +1,58 @@
+{
+  "repair_all_normals_unused.obj": {
+    "size": 230,
+    "sha256": "c0a5c7665b7a58534f58f8c3bf0546a1f6b8be3ac5ce270c187f45494194aeb7"
+  },
+  "repair_all_texcoords_unused.obj": {
+    "size": 207,
+    "sha256": "5baab94f82b54b3e9173a2b0b1e150bb3120831cf84e6cf4c2aa1bd1bc49a228"
+  },
+  "repair_all_three_polygons.obj": {
+    "size": 417,
+    "sha256": "6dc3723e1b660b8b07db6602464e183b656fc0e177efb3912426875ebc8ab742"
+  },
+  "repair_comment_only.obj": {
+    "size": 90,
+    "sha256": "14278fa0d0b4e25a8d1c9c06a20cda646ac024ee9df7821a82585753ae248a45"
+  },
+  "repair_large_unused.obj": {
+    "size": 3639,
+    "sha256": "4bc37e60f7fda2eb78008c9b8562ad6b2bcb0cace978d8c7aa9f3d70888ede30"
+  },
+  "repair_material_reset.obj": {
+    "size": 194,
+    "sha256": "b024d2c46fd46ae743cdd7dc6fd8b5ce3715f39f9284aede2a023cc0cd97c6fb"
+  },
+  "repair_materials_unused.obj": {
+    "size": 249,
+    "sha256": "0f8425f7035070ae28bb2a2f0c4fb0f9106b6157cbe077719550d50990bed6e5"
+  },
+  "repair_mixed_missing_optional.obj": {
+    "size": 219,
+    "sha256": "39307909e9101eb676b0f3b311bdebd1ea7101a8ea4f6c6be50da848748482a6"
+  },
+  "repair_negative_indices.obj": {
+    "size": 210,
+    "sha256": "6196ca683a2dc9400e3714beff0f936a0039783296c9fa7aef77a7b8584594b5"
+  },
+  "repair_no_faces.obj": {
+    "size": 151,
+    "sha256": "ce2a9c6a2478d34d307e0c6331639591eb7de524e8b01bec4249e510b917cc04"
+  },
+  "repair_no_unused.obj": {
+    "size": 180,
+    "sha256": "389e153a365ae9f72976c42ea78188f47dd3cd9ffd2e93449cc2554e8a083da2"
+  },
+  "repair_unused_normal.obj": {
+    "size": 188,
+    "sha256": "16e572f0b8352a18acba42b2828eff18f171dcb0b5ad6b24e9a738f448e1951a"
+  },
+  "repair_unused_texcoord.obj": {
+    "size": 197,
+    "sha256": "260804d2780fe22859dbf9c6ab43b0aefca6f9fb06e306d5f44aeee637d54958"
+  },
+  "repair_unused_vertex.obj": {
+    "size": 176,
+    "sha256": "513d6b62e4b49cc0d41d8888662401aad9dd48d964ac8970dbdc25e5aca99f60"
+  }
+}

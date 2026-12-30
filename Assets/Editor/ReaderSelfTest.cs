@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using AssetRepairTool.AssetData;
@@ -90,6 +91,8 @@ namespace AssetRepairTool.EditorTools
                 TestObjSemanticInspect();
                 TestModelInspectionService();
                 TestModelInspectionPresenter();
+                TestObjRepairRules();
+                TestObjRepairRuleEdgeCases();
 
                 Check(changedModules.Contains(ModuleType.Model3D), "Model3D 列表变更事件应被触发");
                 Check(changedModules.Contains(ModuleType.Audio), "Audio 列表变更事件应被触发");
@@ -3380,6 +3383,961 @@ namespace AssetRepairTool.EditorTools
             DateTime inspectedAt)
         {
             return NewPresenterEntry(assetId, fileName, state, report, string.Empty, inspectedAt);
+        }
+
+        // ------------------------------------------------------------------ 第四阶段 S3 第二步：OBJ 自动修复规则内核
+
+        private static void TestObjRepairRules()
+        {
+            var codec = new ObjModelCodec();
+            var vertexRule = new UnusedVertexRepairRule();
+            var texCoordRule = new UnusedTexCoordRepairRule();
+            var normalRule = new UnusedNormalRepairRule();
+
+            // ---------- 规则元数据 ----------
+            Check(vertexRule.RuleId == UnusedVertexRepairRule.RuleIdValue &&
+                  vertexRule.RuleId == "remove_unused_vertices" &&
+                  vertexRule.DisplayName.Contains("顶点") &&
+                  vertexRule.TargetIssueCodes.Count == 1 && vertexRule.TargetIssueCodes[0] == "unused_vertex",
+                "S3-R: 未使用顶点规则应声明稳定 RuleId、中文名称与目标问题代码 unused_vertex");
+            Check(texCoordRule.RuleId == UnusedTexCoordRepairRule.RuleIdValue &&
+                  texCoordRule.RuleId == "remove_unused_texcoords" &&
+                  texCoordRule.DisplayName.Contains("UV") &&
+                  texCoordRule.TargetIssueCodes.Count == 1 && texCoordRule.TargetIssueCodes[0] == "unused_texcoord",
+                "S3-R: 未使用 UV 规则应声明稳定 RuleId、中文名称与目标问题代码 unused_texcoord");
+            Check(normalRule.RuleId == UnusedNormalRepairRule.RuleIdValue &&
+                  normalRule.RuleId == "remove_unused_normals" &&
+                  normalRule.DisplayName.Contains("法线") &&
+                  normalRule.TargetIssueCodes.Count == 1 && normalRule.TargetIssueCodes[0] == "unused_normal",
+                "S3-R: 未使用法线规则应声明稳定 RuleId、中文名称与目标问题代码 unused_normal");
+
+            // ---------- 独立规则：未使用顶点（开头/中间/末尾） ----------
+            ModelDocument vertexDoc = ReadRepairFixture(codec, "repair_unused_vertex.obj");
+            string vertexSourceSnapshot = BuildRepairDocumentSnapshot(vertexDoc);
+            ModelRepairRuleResult vertexResult = ApplyRepairRule(vertexRule, vertexDoc);
+            ModelMesh vm = vertexResult.Document != null ? vertexResult.Document.Meshes[0] : null;
+            Check(vertexResult.Success && vertexResult.RuleId == "remove_unused_vertices" &&
+                  vertexResult.RemovedCount == 3 && vm != null &&
+                  vm.Positions.Count == 3 &&
+                  vm.Positions[0].X == 0f && vm.Positions[0].Y == 0f && vm.Positions[0].Z == 0f &&
+                  vm.Positions[1].X == 1f && vm.Positions[1].Y == 0f && vm.Positions[1].Z == 0f &&
+                  vm.Positions[2].X == 0f && vm.Positions[2].Y == 1f && vm.Positions[2].Z == 0f &&
+                  SequenceEqual(vm.Faces[0].PositionIndices, 0, 1, 2) &&
+                  SequenceEqual(vm.Faces[0].TexCoordIndices, 0, 1, 2) &&
+                  SequenceEqual(vm.Faces[0].NormalIndices, 0, 0, 0) &&
+                  vm.Faces[0].MaterialIndex == 0 && vm.Faces[0].NodeIndex == 0 &&
+                  vm.Name == vertexDoc.Meshes[0].Name &&
+                  vertexResult.Document.Hierarchy.Count == 1 && vertexResult.Document.Hierarchy[0].Name == "MeshA" &&
+                  vertexResult.Document.Materials.Count == 1 && vertexResult.Document.Materials[0].Name == "mat_a",
+                "S3-R: 未使用顶点规则应删除开头/中间/末尾 3 个顶点并按原顺序重映射，保持坐标/UV/法线/材质/节点/网格名不变");
+            Check(BuildRepairDocumentSnapshot(vertexDoc) == vertexSourceSnapshot,
+                "S3-R: 未使用顶点规则不得修改源文档（完整快照逐项一致）");
+            CheckRepairResultIsolated(vertexDoc, vertexResult.Document, "未使用顶点规则");
+            ModelRepairRuleResult vertexAgain = ApplyRepairRule(vertexRule, vertexResult.Document);
+            Check(vertexAgain.Success && vertexAgain.RemovedCount == 0 &&
+                  BuildRepairDocumentSnapshot(vertexAgain.Document) == BuildRepairDocumentSnapshot(vertexResult.Document),
+                "S3-R: 已无未使用顶点时再次执行应返回 0 删除且结果语义等价");
+
+            // ---------- 未使用 UV（开头/中间/末尾） ----------
+            ModelDocument texDoc = ReadRepairFixture(codec, "repair_unused_texcoord.obj");
+            string texSourceSnapshot = BuildRepairDocumentSnapshot(texDoc);
+            ModelRepairRuleResult texResult = ApplyRepairRule(texCoordRule, texDoc);
+            ModelMesh tm = texResult.Document != null ? texResult.Document.Meshes[0] : null;
+            Check(texResult.Success && texResult.RuleId == "remove_unused_texcoords" &&
+                  texResult.RemovedCount == 3 && tm != null &&
+                  tm.TexCoords.Count == 3 &&
+                  tm.TexCoords[0].X == 0f && tm.TexCoords[0].Y == 0f &&
+                  tm.TexCoords[1].X == 1f && tm.TexCoords[1].Y == 0f &&
+                  tm.TexCoords[2].X == 0f && tm.TexCoords[2].Y == 1f &&
+                  SequenceEqual(tm.Faces[0].TexCoordIndices, 0, 1, 2) &&
+                  tm.Positions.Count == 3 && SequenceEqual(tm.Faces[0].PositionIndices, 0, 1, 2) &&
+                  tm.Normals.Count == 1 && SequenceEqual(tm.Faces[0].NormalIndices, 0, 0, 0) &&
+                  tm.Faces[0].MaterialIndex == 0,
+                "S3-R: 未使用 UV 规则应删除开头/中间/末尾 3 个 UV 并正确重映射，保持顶点/法线/材质引用不变");
+            Check(BuildRepairDocumentSnapshot(texDoc) == texSourceSnapshot,
+                "S3-R: 未使用 UV 规则不得修改源文档（完整快照逐项一致）");
+            CheckRepairResultIsolated(texDoc, texResult.Document, "未使用 UV 规则");
+
+            // ---------- 未使用法线（开头/中间/末尾） ----------
+            ModelDocument normalDoc = ReadRepairFixture(codec, "repair_unused_normal.obj");
+            string normalSourceSnapshot = BuildRepairDocumentSnapshot(normalDoc);
+            ModelRepairRuleResult normalResult = ApplyRepairRule(normalRule, normalDoc);
+            ModelMesh nm = normalResult.Document != null ? normalResult.Document.Meshes[0] : null;
+            Check(normalResult.Success && normalResult.RuleId == "remove_unused_normals" &&
+                  normalResult.RemovedCount == 3 && nm != null &&
+                  nm.Normals.Count == 2 &&
+                  nm.Normals[0].X == 0f && nm.Normals[0].Y == 0f && nm.Normals[0].Z == 1f &&
+                  nm.Normals[1].X == 0f && nm.Normals[1].Y == 1f && nm.Normals[1].Z == 0f &&
+                  SequenceEqual(nm.Faces[0].NormalIndices, 0, 1, 0) &&
+                  nm.Positions.Count == 3 && nm.TexCoords.Count == 3 &&
+                  SequenceEqual(nm.Faces[0].TexCoordIndices, 0, 1, 2) &&
+                  nm.Faces[0].MaterialIndex == 0,
+                "S3-R: 未使用法线规则应删除开头/中间/末尾 3 个法线并正确重映射，保持顶点/UV/材质引用不变");
+            Check(BuildRepairDocumentSnapshot(normalDoc) == normalSourceSnapshot,
+                "S3-R: 未使用法线规则不得修改源文档（完整快照逐项一致）");
+            CheckRepairResultIsolated(normalDoc, normalResult.Document, "未使用法线规则");
+
+            // ---------- 三种规则同时执行：多边形/混合面属性/多节点/多材质 ----------
+            ModelDocument allDoc = ReadRepairFixture(codec, "repair_all_three_polygons.obj");
+            string allSourceSnapshot = BuildRepairDocumentSnapshot(allDoc);
+            ModelRepairRuleResult allVertex = ApplyRepairRule(vertexRule, allDoc);
+            Check(allVertex.Success && allVertex.RemovedCount == 2 &&
+                  allVertex.Document.Meshes[0].Positions.Count == 6 &&
+                  allVertex.Document.Meshes[0].Faces.Count == 6 &&
+                  allVertex.Document.Meshes[0].TexCoords.Count == 6 &&
+                  allVertex.Document.Meshes[0].Normals.Count == 3 &&
+                  BuildRepairDocumentSnapshot(allDoc) == allSourceSnapshot,
+                "S3-R: 组合修复第一步（顶点）应删除 2 个顶点且不改动 UV/法线与面数量");
+            ModelRepairRuleResult allTex = ApplyRepairRule(texCoordRule, allVertex.Document);
+            Check(allTex.Success && allTex.RemovedCount == 3 &&
+                  allTex.Document.Meshes[0].TexCoords.Count == 3 &&
+                  allTex.Document.Meshes[0].Normals.Count == 3,
+                "S3-R: 组合修复第二步（UV）应删除 3 个 UV");
+            ModelRepairRuleResult allNormal = ApplyRepairRule(normalRule, allTex.Document);
+            Check(allNormal.Success && allNormal.RemovedCount == 1 &&
+                  allNormal.Document.Meshes[0].Normals.Count == 2,
+                "S3-R: 组合修复第三步（法线）应删除 1 个法线");
+            ModelDocument finalDoc = allNormal.Document;
+            ModelMesh fm = finalDoc.Meshes[0];
+            bool finalGeometryOk = fm.Positions.Count == 6 &&
+                                   fm.Positions[0].X == 0f && fm.Positions[0].Y == 0f &&
+                                   fm.Positions[1].X == 1f && fm.Positions[1].Y == 0f &&
+                                   fm.Positions[2].X == 0f && fm.Positions[2].Y == 1f &&
+                                   fm.Positions[3].X == 1f && fm.Positions[3].Y == 1f &&
+                                   fm.Positions[4].X == 2f && fm.Positions[4].Y == 0f &&
+                                   fm.Positions[5].X == 2f && fm.Positions[5].Y == 1f &&
+                                   fm.TexCoords.Count == 3 &&
+                                   fm.TexCoords[0].X == 0f && fm.TexCoords[0].Y == 0f &&
+                                   fm.TexCoords[1].X == 1f && fm.TexCoords[1].Y == 0f &&
+                                   fm.TexCoords[2].X == 1f && fm.TexCoords[2].Y == 1f &&
+                                   fm.Normals.Count == 2 &&
+                                   fm.Normals[0].X == 0f && fm.Normals[0].Y == 0f && fm.Normals[0].Z == 1f &&
+                                   fm.Normals[1].X == 7f && fm.Normals[1].Y == 7f && fm.Normals[1].Z == 7f;
+            Check(finalGeometryOk,
+                "S3-R: 组合修复后剩余顶点/UV/法线的数值与相对顺序应与原始被引用项完全一致");
+            bool finalFacesOk = fm.Faces.Count == 6 &&
+                                fm.Faces[0].PositionIndices.Length == 3 &&
+                                fm.Faces[1].PositionIndices.Length == 4 &&
+                                fm.Faces[2].PositionIndices.Length == 5 &&
+                                fm.Faces[3].PositionIndices.Length == 3 &&
+                                fm.Faces[4].PositionIndices.Length == 3 &&
+                                fm.Faces[5].PositionIndices.Length == 3 &&
+                                SequenceEqual(fm.Faces[0].PositionIndices, 0, 1, 2) &&
+                                SequenceEqual(fm.Faces[1].PositionIndices, 0, 1, 3, 2) &&
+                                SequenceEqual(fm.Faces[2].PositionIndices, 0, 1, 4, 5, 2) &&
+                                SequenceEqual(fm.Faces[3].PositionIndices, 0, 1, 2) &&
+                                SequenceEqual(fm.Faces[4].PositionIndices, 0, 1, 2) &&
+                                SequenceEqual(fm.Faces[5].PositionIndices, 0, 1, 2);
+            Check(finalFacesOk,
+                "S3-R: 组合修复应保持三角形/四边形/五边形的面顺序、角点数量与顶点索引映射正确（不三角化）");
+            bool finalAttributesOk =
+                SequenceEqual(fm.Faces[0].TexCoordIndices, 0, 1, 2) &&
+                SequenceEqual(fm.Faces[1].TexCoordIndices, 0, 1, 2, 2) &&
+                SequenceEqual(fm.Faces[2].TexCoordIndices, 0, 1, 1, 1, 2) &&
+                fm.Faces[3].TexCoordIndices.Length == 0 &&
+                fm.Faces[4].TexCoordIndices.Length == 0 &&
+                SequenceEqual(fm.Faces[5].TexCoordIndices, 0, 1, 2) &&
+                SequenceEqual(fm.Faces[0].NormalIndices, 0, 0, 0) &&
+                SequenceEqual(fm.Faces[1].NormalIndices, 0, 0, 0, 0) &&
+                SequenceEqual(fm.Faces[2].NormalIndices, 0, 1, 1, 1, 1) &&
+                fm.Faces[3].NormalIndices.Length == 0 &&
+                SequenceEqual(fm.Faces[4].NormalIndices, 0, 0, 0) &&
+                fm.Faces[5].NormalIndices.Length == 0;
+            Check(finalAttributesOk,
+                "S3-R: 混合面属性（纯 v、v/vt、v//vn、v/vt/vn）在组合修复后应保持各自缺失语义与重映射后的索引");
+            bool finalRefsOk =
+                fm.Faces[0].MaterialIndex == 0 && fm.Faces[1].MaterialIndex == 0 &&
+                fm.Faces[2].MaterialIndex == 1 && fm.Faces[3].MaterialIndex == 1 &&
+                fm.Faces[4].MaterialIndex == 1 && fm.Faces[5].MaterialIndex == 1 &&
+                fm.Faces[0].NodeIndex == 1 && fm.Faces[1].NodeIndex == 1 &&
+                fm.Faces[2].NodeIndex == 1 && fm.Faces[3].NodeIndex == 1 &&
+                fm.Faces[4].NodeIndex == 1 && fm.Faces[5].NodeIndex == 1 &&
+                finalDoc.Hierarchy.Count == 2 &&
+                finalDoc.Hierarchy[0].Name == "RootA" && finalDoc.Hierarchy[0].ParentIndex == -1 &&
+                finalDoc.Hierarchy[1].Name == "Group1" && finalDoc.Hierarchy[1].ParentIndex == 0 &&
+                finalDoc.Materials.Count == 2 &&
+                finalDoc.Materials[0].Name == "mat_a" && finalDoc.Materials[1].Name == "mat_b";
+            Check(finalRefsOk,
+                "S3-R: 组合修复应保持材质顺序/面材质索引与节点层级/面节点归属不变");
+            Check(BuildRepairDocumentSnapshot(allDoc) == allSourceSnapshot,
+                "S3-R: 三种规则组合执行后源文档仍必须完全未变");
+
+            // 重复执行组合规则：应全部 0 删除且语义等价
+            ModelRepairRuleResult repeatV = ApplyRepairRule(vertexRule, finalDoc);
+            ModelRepairRuleResult repeatT = ApplyRepairRule(texCoordRule, repeatV.Document);
+            ModelRepairRuleResult repeatN = ApplyRepairRule(normalRule, repeatT.Document);
+            Check(repeatV.Success && repeatV.RemovedCount == 0 &&
+                  repeatT.Success && repeatT.RemovedCount == 0 &&
+                  repeatN.Success && repeatN.RemovedCount == 0 &&
+                  BuildRepairDocumentSnapshot(repeatN.Document) == BuildRepairDocumentSnapshot(finalDoc),
+                "S3-R: 已修复文档重复执行全部规则应为 0 删除且语义不变（幂等）");
+
+            // 不同执行顺序：法线→UV→顶点、UV→法线→顶点
+            ModelDocument orderDoc1 = ReadRepairFixture(codec, "repair_all_three_polygons.obj");
+            ModelRepairRuleResult o1a = ApplyRepairRule(normalRule, orderDoc1);
+            ModelRepairRuleResult o1b = ApplyRepairRule(texCoordRule, o1a.Document);
+            ModelRepairRuleResult o1c = ApplyRepairRule(vertexRule, o1b.Document);
+            Check(o1a.RemovedCount == 1 && o1b.RemovedCount == 3 && o1c.RemovedCount == 2 &&
+                  BuildRepairDocumentSnapshot(o1c.Document) == BuildRepairDocumentSnapshot(finalDoc),
+                "S3-R: 规则执行顺序 法线→UV→顶点 应与默认顺序得到相同最终模型语义");
+            ModelDocument orderDoc2 = ReadRepairFixture(codec, "repair_all_three_polygons.obj");
+            ModelRepairRuleResult o2a = ApplyRepairRule(texCoordRule, orderDoc2);
+            ModelRepairRuleResult o2b = ApplyRepairRule(normalRule, o2a.Document);
+            ModelRepairRuleResult o2c = ApplyRepairRule(vertexRule, o2b.Document);
+            Check(o2a.RemovedCount == 3 && o2b.RemovedCount == 1 && o2c.RemovedCount == 2 &&
+                  BuildRepairDocumentSnapshot(o2c.Document) == BuildRepairDocumentSnapshot(finalDoc) &&
+                  BuildRepairDocumentSnapshot(orderDoc2) == allSourceSnapshot,
+                "S3-R: 规则执行顺序 UV→法线→顶点 应与默认顺序得到相同最终模型语义，且源文档不变");
+
+            // ---------- 某条规则删除数量为 0，不影响其他规则 ----------
+            ModelDocument mixedDoc = ReadRepairFixture(codec, "repair_mixed_missing_optional.obj");
+            string mixedSourceSnapshot = BuildRepairDocumentSnapshot(mixedDoc);
+            ModelRepairRuleResult mixV = ApplyRepairRule(vertexRule, mixedDoc);
+            ModelRepairRuleResult mixT = ApplyRepairRule(texCoordRule, mixV.Document);
+            ModelRepairRuleResult mixN = ApplyRepairRule(normalRule, mixT.Document);
+            Check(mixV.Success && mixV.RemovedCount == 0 &&
+                  mixT.Success && mixT.RemovedCount == 1 &&
+                  mixN.Success && mixN.RemovedCount == 2,
+                "S3-R: 顶点规则删除数量为 0 时，UV 与法线规则仍应分别正确删除 1 个与 2 个未使用项");
+            ModelDocument directTexDoc = ReadRepairFixture(codec, "repair_mixed_missing_optional.obj");
+            ModelRepairRuleResult directT = ApplyRepairRule(texCoordRule, directTexDoc);
+            ModelRepairRuleResult directN = ApplyRepairRule(normalRule, directT.Document);
+            Check(BuildRepairDocumentSnapshot(mixN.Document) == BuildRepairDocumentSnapshot(directN.Document),
+                "S3-R: 删除数量为 0 的规则不应影响其他规则的最终修复结果");
+            ModelMesh mixMesh = mixN.Document.Meshes[0];
+            Check(mixMesh.Positions.Count == 4 && mixMesh.TexCoords.Count == 4 && mixMesh.Normals.Count == 1 &&
+                  SequenceEqual(mixMesh.Faces[0].TexCoordIndices, 0, 1, 2) &&
+                  SequenceEqual(mixMesh.Faces[0].NormalIndices, 0, -1, 0) &&
+                  SequenceEqual(mixMesh.Faces[1].TexCoordIndices, 0, 1, 2, 3) &&
+                  mixMesh.Faces[1].NormalIndices.Length == 0,
+                "S3-R: 部分角点缺失 UV/法线的 -1 标记应保留，空数组保持为空，未使用项删除后索引映射正确");
+            Check(BuildRepairDocumentSnapshot(mixedDoc) == mixedSourceSnapshot,
+                "S3-R: 混合缺失属性夹具在修复后源文档应完全未变");
+
+            // 无删除规则先执行不影响顶点修复结果
+            ModelDocument orderVertexDoc = ReadRepairFixture(codec, "repair_unused_vertex.obj");
+            ModelRepairRuleResult zv0 = ApplyRepairRule(texCoordRule, orderVertexDoc);
+            ModelRepairRuleResult zv1 = ApplyRepairRule(normalRule, zv0.Document);
+            ModelRepairRuleResult zv2 = ApplyRepairRule(vertexRule, zv1.Document);
+            Check(zv0.RemovedCount == 0 && zv1.RemovedCount == 0 && zv2.RemovedCount == 3 &&
+                  BuildRepairDocumentSnapshot(zv2.Document) == BuildRepairDocumentSnapshot(vertexResult.Document),
+                "S3-R: 先执行 0 删除的 UV/法线规则后再修复顶点，结果应与单独修复顶点一致");
+
+            // ---------- 负索引解析后的内部数据 ----------
+            ModelDocument negDoc = ReadRepairFixture(codec, "repair_negative_indices.obj");
+            string negSnapshot = BuildRepairDocumentSnapshot(negDoc);
+            ModelRepairRuleResult negV = ApplyRepairRule(vertexRule, negDoc);
+            ModelRepairRuleResult negT = ApplyRepairRule(texCoordRule, negV.Document);
+            ModelRepairRuleResult negN = ApplyRepairRule(normalRule, negT.Document);
+            ModelMesh negMesh = negN.Document.Meshes[0];
+            Check(negV.RemovedCount == 1 && negT.RemovedCount == 1 && negN.RemovedCount == 1 &&
+                  negMesh.Positions.Count == 3 && negMesh.TexCoords.Count == 3 && negMesh.Normals.Count == 1 &&
+                  SequenceEqual(negMesh.Faces[0].PositionIndices, 0, 1, 2) &&
+                  SequenceEqual(negMesh.Faces[0].TexCoordIndices, 0, 1, 2) &&
+                  SequenceEqual(negMesh.Faces[0].NormalIndices, 0, 0, 0) &&
+                  BuildRepairDocumentSnapshot(negDoc) == negSnapshot,
+                "S3-R: 负索引解析为 0 基下标后，三条规则应正确重映射且源文档不变");
+
+            // ---------- 全部 UV 未使用 / 全部法线未使用 ----------
+            ModelDocument allUvDoc = ReadRepairFixture(codec, "repair_all_texcoords_unused.obj");
+            string allUvSnapshot = BuildRepairDocumentSnapshot(allUvDoc);
+            ModelRepairRuleResult allUvResult = ApplyRepairRule(texCoordRule, allUvDoc);
+            ModelMesh allUvMesh = allUvResult.Document.Meshes[0];
+            Check(allUvResult.Success && allUvResult.RemovedCount == 2 &&
+                  allUvMesh.TexCoords.Count == 0 &&
+                  allUvMesh.Faces[0].TexCoordIndices.Length == 0 &&
+                  allUvMesh.Positions.Count == 3 && allUvMesh.Normals.Count == 1 &&
+                  SequenceEqual(allUvMesh.Faces[0].NormalIndices, 0, 0, 0) &&
+                  SequenceEqual(allUvMesh.Faces[0].PositionIndices, 0, 1, 2) &&
+                  BuildRepairDocumentSnapshot(allUvDoc) == allUvSnapshot,
+                "S3-R: 全部 UV 未使用时 UV 规则应删除全部 UV 并将面 UV 数组规范化为空数组，保留无 UV 语义且不生成 UV");
+            Check(ApplyRepairRule(vertexRule, allUvDoc).RemovedCount == 0 &&
+                  ApplyRepairRule(normalRule, allUvDoc).RemovedCount == 0,
+                "S3-R: 全部 UV 未使用夹具中顶点与法线规则应无删除项");
+
+            ModelDocument allNormalDoc = ReadRepairFixture(codec, "repair_all_normals_unused.obj");
+            string allNormalSnapshot = BuildRepairDocumentSnapshot(allNormalDoc);
+            ModelRepairRuleResult allNormalResult = ApplyRepairRule(normalRule, allNormalDoc);
+            ModelMesh allNormalMesh = allNormalResult.Document.Meshes[0];
+            Check(allNormalResult.Success && allNormalResult.RemovedCount == 2 &&
+                  allNormalMesh.Normals.Count == 0 &&
+                  allNormalMesh.Faces[0].NormalIndices.Length == 0 &&
+                  allNormalMesh.Positions.Count == 3 && allNormalMesh.TexCoords.Count == 3 &&
+                  SequenceEqual(allNormalMesh.Faces[0].TexCoordIndices, 0, 1, 2) &&
+                  BuildRepairDocumentSnapshot(allNormalDoc) == allNormalSnapshot,
+                "S3-R: 全部法线未使用时法线规则应删除全部法线并将面法线数组规范化为空数组，保留无法线语义且不生成法线");
+
+            // ---------- 无可删除数据 / 无面模型 / 空网格 ----------
+            ModelDocument noUnusedDoc = ReadRepairFixture(codec, "repair_no_unused.obj");
+            string noUnusedSnapshot = BuildRepairDocumentSnapshot(noUnusedDoc);
+            ModelRepairRuleResult nuV = ApplyRepairRule(vertexRule, noUnusedDoc);
+            ModelRepairRuleResult nuT = ApplyRepairRule(texCoordRule, noUnusedDoc);
+            ModelRepairRuleResult nuN = ApplyRepairRule(normalRule, noUnusedDoc);
+            Check(nuV.Success && nuT.Success && nuN.Success &&
+                  nuV.RemovedCount == 0 && nuT.RemovedCount == 0 && nuN.RemovedCount == 0 &&
+                  BuildRepairDocumentSnapshot(noUnusedDoc) == noUnusedSnapshot,
+                "S3-R: 全部数据均被引用时三条规则应成功且删除数量均为 0，源文档不变");
+            CheckRepairResultIsolated(noUnusedDoc, nuV.Document, "0 删除的未使用顶点规则");
+            CheckRepairResultIsolated(noUnusedDoc, nuT.Document, "0 删除的未使用 UV 规则");
+            CheckRepairResultIsolated(noUnusedDoc, nuN.Document, "0 删除的未使用法线规则");
+
+            ModelDocument noFaceDoc = ReadRepairFixture(codec, "repair_no_faces.obj");
+            string noFaceSnapshot = BuildRepairDocumentSnapshot(noFaceDoc);
+            ModelRepairRuleResult nfV = ApplyRepairRule(vertexRule, noFaceDoc);
+            ModelRepairRuleResult nfT = ApplyRepairRule(texCoordRule, noFaceDoc);
+            ModelRepairRuleResult nfN = ApplyRepairRule(normalRule, noFaceDoc);
+            Check(nfV.Success && nfV.RemovedCount == 0 && nfT.Success && nfT.RemovedCount == 0 &&
+                  nfN.Success && nfN.RemovedCount == 0 &&
+                  nfV.Document.Meshes[0].Positions.Count == 3 &&
+                  nfT.Document.Meshes[0].TexCoords.Count == 1 &&
+                  nfN.Document.Meshes[0].Normals.Count == 1 &&
+                  BuildRepairDocumentSnapshot(noFaceDoc) == noFaceSnapshot,
+                "S3-R: 无面模型不应被规则删除任何顶点/UV/法线（与检测器只报 no_faces 一致）");
+
+            ModelDocument commentDoc = ReadRepairFixture(codec, "repair_comment_only.obj");
+            ModelRepairRuleResult commentV = ApplyRepairRule(vertexRule, commentDoc);
+            ModelRepairRuleResult commentT = ApplyRepairRule(texCoordRule, commentDoc);
+            ModelRepairRuleResult commentN = ApplyRepairRule(normalRule, commentDoc);
+            Check(commentV.Success && commentT.Success && commentN.Success &&
+                  commentV.RemovedCount == 0 && commentT.RemovedCount == 0 && commentN.RemovedCount == 0 &&
+                  commentV.Document.Meshes.Count == 1 && commentV.Document.Meshes[0].Positions.Count == 0 &&
+                  commentV.Document.Meshes[0].Faces.Count == 0,
+                "S3-R: 空网格（无几何数据）执行规则应成功且 0 删除，不产生异常");
+
+            // ---------- 材质与节点引用保持不变 ----------
+            ModelDocument matDoc = ReadRepairFixture(codec, "repair_materials_unused.obj");
+            string matSnapshot = BuildRepairDocumentSnapshot(matDoc);
+            ModelRepairRuleResult matResult = ApplyRepairRule(vertexRule, matDoc);
+            Check(matResult.Success && matResult.RemovedCount == 1 &&
+                  matResult.Document.Materials.Count == 2 &&
+                  matResult.Document.Materials[0].Name == "unused_mat" &&
+                  matResult.Document.Materials[1].Name == "used_mat" &&
+                  matResult.Document.Meshes[0].Faces[0].MaterialIndex == 1 &&
+                  BuildRepairDocumentSnapshot(matDoc) == matSnapshot,
+                "S3-R: 修复未使用顶点应保持材质列表顺序/名称与面的材质引用不变（不删除未使用材质）");
+            CheckRepairResultIsolated(matDoc, matResult.Document, "含材质文档的未使用顶点规则");
+
+            ModelDocument resetDoc = ReadRepairFixture(codec, "repair_material_reset.obj");
+            string resetSnapshot = BuildRepairDocumentSnapshot(resetDoc);
+            ModelRepairRuleResult resetResult = ApplyRepairRule(vertexRule, resetDoc);
+            Check(resetResult.Success && resetResult.RemovedCount == 1 &&
+                  resetResult.Document.Meshes[0].Faces.Count == 2 &&
+                  resetResult.Document.Meshes[0].Faces[0].MaterialIndex == 0 &&
+                  resetResult.Document.Meshes[0].Faces[1].MaterialIndex == -1 &&
+                  SequenceEqual(resetResult.Document.Meshes[0].Faces[0].PositionIndices, 0, 1, 2) &&
+                  SequenceEqual(resetResult.Document.Meshes[0].Faces[1].PositionIndices, 0, 1, 2) &&
+                  BuildRepairDocumentSnapshot(resetDoc) == resetSnapshot,
+                "S3-R: 材质面之后无材质面的文档，规则仍应保留各面材质索引并正确重映射顶点");
+
+            // ---------- 精确数量：超过检测报告 100 条上限 ----------
+            string largePath = RepairFixture("repair_large_unused.obj");
+            ModelInspectionReport largeReport = codec.Inspect(largePath);
+            Check(largeReport.InspectionSupported &&
+                  CountIssuesWithCode(largeReport, "unused_vertex") == 100 &&
+                  CountIssuesWithCode(largeReport, "unused_texcoord") == 100 &&
+                  CountIssuesWithCode(largeReport, "unused_normal") == 100 &&
+                  ContainsIssueCode(largeReport, "issue_limit_reached"),
+                "S3-R: 检测报告对每类未使用数据最多列出 100 条并合并 issue_limit_reached（规则精确数量不能依赖报告条数）");
+            ModelDocument largeDoc = ReadRepairFixture(codec, "repair_large_unused.obj");
+            string largeSnapshot = BuildRepairDocumentSnapshot(largeDoc);
+            ModelRepairRuleResult largeV = ApplyRepairRule(vertexRule, largeDoc);
+            ModelRepairRuleResult largeT = ApplyRepairRule(texCoordRule, largeV.Document);
+            ModelRepairRuleResult largeN = ApplyRepairRule(normalRule, largeT.Document);
+            ModelMesh largeMesh = largeN.Document.Meshes[0];
+            Check(largeV.Success && largeV.RemovedCount == 105 &&
+                  largeT.Success && largeT.RemovedCount == 105 &&
+                  largeN.Success && largeN.RemovedCount == 105 &&
+                  largeMesh.Positions.Count == 3 && largeMesh.TexCoords.Count == 3 &&
+                  largeMesh.Normals.Count == 1 &&
+                  SequenceEqual(largeMesh.Faces[0].PositionIndices, 0, 1, 2) &&
+                  SequenceEqual(largeMesh.Faces[0].TexCoordIndices, 0, 1, 2) &&
+                  SequenceEqual(largeMesh.Faces[0].NormalIndices, 0, 0, 0) &&
+                  BuildRepairDocumentSnapshot(largeDoc) == largeSnapshot,
+                "S3-R: 规则实际删除数量应基于文档精确计算（各 105 个），不受检测报告 100 条上限影响");
+        }
+
+        private static void TestObjRepairRuleEdgeCases()
+        {
+            var vertexRule = new UnusedVertexRepairRule();
+            var texCoordRule = new UnusedTexCoordRepairRule();
+            var normalRule = new UnusedNormalRepairRule();
+
+            // ---------- 富文档：多网格/多节点/多材质/纹理/材质库/警告 + 深拷贝隔离 ----------
+            ModelDocument richDoc = NewRichRepairDocument();
+            string richSnapshot = BuildRepairDocumentSnapshot(richDoc);
+            ModelRepairRuleResult richV = ApplyRepairRule(vertexRule, richDoc);
+            Check(richV.Success && richV.RemovedCount == 1 &&
+                  richV.Document.Meshes.Count == 2 &&
+                  richV.Document.Meshes[0].Positions.Count == 3 &&
+                  richV.Document.Meshes[1].Positions.Count == 3 &&
+                  BuildRepairDocumentSnapshot(richDoc) == richSnapshot,
+                "S3-R: 多网格文档未使用顶点规则应只删除含未使用顶点网格的 1 个顶点，其他网格不变且源文档不变");
+            CheckRepairResultIsolated(richDoc, richV.Document, "多网格富文档的未使用顶点规则");
+
+            ModelRepairRuleResult richT = ApplyRepairRule(texCoordRule, richDoc);
+            Check(richT.Success && richT.RemovedCount == 3 &&
+                  richT.Document.Meshes[0].TexCoords.Count == 3 &&
+                  richT.Document.Meshes[1].TexCoords.Count == 1 &&
+                  BuildRepairDocumentSnapshot(richDoc) == richSnapshot,
+                "S3-R: 多网格文档未使用 UV 规则应跨网格分别重映射（共删除 3 个：网格1 2 个 + 网格2 1 个）");
+            CheckRepairResultIsolated(richDoc, richT.Document, "多网格富文档的未使用 UV 规则");
+
+            ModelRepairRuleResult richN = ApplyRepairRule(normalRule, richDoc);
+            Check(richN.Success && richN.RemovedCount == 2 &&
+                  richN.Document.Meshes[0].Normals.Count == 2 &&
+                  richN.Document.Meshes[1].Normals.Count == 1 &&
+                  BuildRepairDocumentSnapshot(richDoc) == richSnapshot,
+                "S3-R: 多网格文档未使用法线规则应只删除含未使用法线的网格中的 2 个法线");
+            CheckRepairResultIsolated(richDoc, richN.Document, "多网格富文档的未使用法线规则");
+
+            ModelRepairRuleResult richC1 = ApplyRepairRule(vertexRule, richDoc);
+            ModelRepairRuleResult richC2 = ApplyRepairRule(texCoordRule, richC1.Document);
+            ModelRepairRuleResult richC3 = ApplyRepairRule(normalRule, richC2.Document);
+            ModelMesh rcMesh1 = richC3.Document.Meshes[0];
+            ModelMesh rcMesh2 = richC3.Document.Meshes[1];
+            bool richValuesPreserved =
+                richC3.Document.SourceFormat == "obj" &&
+                richC3.Document.Capabilities == richDoc.Capabilities &&
+                richC3.Document.SourcePath == richDoc.SourcePath &&
+                richC3.Document.Hierarchy.Count == 3 &&
+                richC3.Document.Hierarchy[0].Name == "Root" && richC3.Document.Hierarchy[0].ParentIndex == -1 && richC3.Document.Hierarchy[0].MeshIndex == 0 &&
+                richC3.Document.Hierarchy[1].Name == "Group" && richC3.Document.Hierarchy[1].ParentIndex == 0 && richC3.Document.Hierarchy[1].MeshIndex == 0 &&
+                richC3.Document.Hierarchy[2].Name == "Second" && richC3.Document.Hierarchy[2].ParentIndex == -1 && richC3.Document.Hierarchy[2].MeshIndex == 1 &&
+                richC3.Document.Materials.Count == 2 &&
+                richC3.Document.Materials[0].Name == "unused_mat" &&
+                richC3.Document.Materials[0].DiffuseColor.X == 0.1f && richC3.Document.Materials[0].DiffuseColor.Y == 0.2f && richC3.Document.Materials[0].DiffuseColor.Z == 0.3f &&
+                richC3.Document.Materials[0].DiffuseTextureIndex == 1 &&
+                richC3.Document.Materials[1].Name == "used_mat" &&
+                richC3.Document.Materials[1].DiffuseColor.X == 0.4f && richC3.Document.Materials[1].DiffuseColor.Y == 0.5f && richC3.Document.Materials[1].DiffuseColor.Z == 0.6f &&
+                richC3.Document.Materials[1].DiffuseTextureIndex == 0 &&
+                richC3.Document.Textures.Count == 2 &&
+                richC3.Document.Textures[0].Name == "tex0" && richC3.Document.Textures[0].Path == "textures/tex0.png" && !richC3.Document.Textures[0].IsEmbedded &&
+                richC3.Document.Textures[1].Name == "tex1" && richC3.Document.Textures[1].Path == "textures/tex1.png" && richC3.Document.Textures[1].IsEmbedded &&
+                richC3.Document.MaterialLibraryReferences.Count == 1 && richC3.Document.MaterialLibraryReferences[0] == "original.mtl" &&
+                richC3.Document.Warnings.Count == 1 && richC3.Document.Warnings[0] == "parse warning";
+            Check(richValuesPreserved,
+                "S3-R: 修复应完整保留能力声明、源路径、节点层级、材质颜色/纹理引用、纹理列表、mtllib 与警告等未修改字段");
+            Check(rcMesh1.Positions.Count == 3 && rcMesh1.TexCoords.Count == 3 && rcMesh1.Normals.Count == 2 &&
+                  SequenceEqual(rcMesh1.Faces[0].PositionIndices, 0, 1, 2) &&
+                  SequenceEqual(rcMesh1.Faces[0].TexCoordIndices, -1, 0, 1) &&
+                  SequenceEqual(rcMesh1.Faces[0].NormalIndices, 0, -1, 1) &&
+                  rcMesh1.Faces[0].MaterialIndex == 1 && rcMesh1.Faces[0].NodeIndex == 1 &&
+                  SequenceEqual(rcMesh1.Faces[1].PositionIndices, 1, 2, 0) &&
+                  SequenceEqual(rcMesh1.Faces[1].TexCoordIndices, 0, 1, 2) &&
+                  SequenceEqual(rcMesh1.Faces[1].NormalIndices, 0, 1, 0) &&
+                  rcMesh1.Faces[1].MaterialIndex == 0 && rcMesh1.Faces[1].NodeIndex == 0,
+                "S3-R: 网格 1 混合缺失角点 -1 与共享索引在组合修复后应精确保留/重映射");
+            Check(rcMesh2.Positions.Count == 3 && rcMesh2.TexCoords.Count == 1 && rcMesh2.Normals.Count == 1 &&
+                  SequenceEqual(rcMesh2.Faces[0].PositionIndices, 0, 1, 2) &&
+                  SequenceEqual(rcMesh2.Faces[0].TexCoordIndices, 0, 0, 0) &&
+                  SequenceEqual(rcMesh2.Faces[0].NormalIndices, 0, 0, 0) &&
+                  rcMesh2.Faces[0].MaterialIndex == 1 && rcMesh2.Faces[0].NodeIndex == 2,
+                "S3-R: 网格 2 的本地索引应独立重映射且不串用网格 1 的索引");
+            Check(BuildRepairDocumentSnapshot(richDoc) == richSnapshot,
+                "S3-R: 多网格富文档执行全部规则后源文档应完全未变");
+            CheckRepairResultIsolated(richDoc, richC3.Document, "多网格富文档组合规则");
+
+            // 直接修改返回文档内部集合/数组/对象，验证源文档仍完全不变
+            string richBeforeMutation = BuildRepairDocumentSnapshot(richDoc);
+            richC3.Document.Hierarchy[0].Name = "MUTATED_NODE";
+            richC3.Document.Materials[0].Name = "MUTATED_MAT";
+            richC3.Document.Textures[0].Name = "MUTATED_TEX";
+            richC3.Document.MaterialLibraryReferences[0] = "MUTATED_MTL";
+            richC3.Document.Warnings[0] = "MUTATED_WARNING";
+            richC3.Document.Meshes[0].Positions.Clear();
+            richC3.Document.Meshes[0].TexCoords.Clear();
+            richC3.Document.Meshes[0].Normals.Clear();
+            richC3.Document.Meshes[0].Faces[0].PositionIndices[0] = 99;
+            richC3.Document.Meshes[0].Faces[0].TexCoordIndices[0] = 99;
+            richC3.Document.Meshes[0].Faces[0].NormalIndices[0] = 99;
+            richC3.Document.Meshes[0].Faces.Clear();
+            Check(BuildRepairDocumentSnapshot(richDoc) == richBeforeMutation,
+                "S3-R: 修改返回文档的集合/节点/材质/纹理/面数组后源文档仍应完全不变（无共享可变引用）");
+
+            // ---------- 空文档 / 空上下文 / 空模型文档 ----------
+            var allRules = new IModelRepairRule[] { vertexRule, texCoordRule, normalRule };
+            for (int i = 0; i < allRules.Length; i++)
+            {
+                IModelRepairRule rule = allRules[i];
+                ModelRepairRuleResult nullContext = rule.Apply(null);
+                ModelRepairRuleResult nullDocument = rule.Apply(new ModelRepairContext(null));
+                ModelRepairRuleResult emptyDocument = rule.Apply(new ModelRepairContext(new ModelDocument("obj", ModelCapabilities.Mesh)));
+                Check(!nullContext.Success && nullContext.Document == null && nullContext.RemovedCount == 0 &&
+                      nullContext.RuleId == rule.RuleId && nullContext.Message.Contains("上下文"),
+                    $"S3-R: {rule.RuleId} 上下文为 null 应明确失败且不返回文档");
+                Check(!nullDocument.Success && nullDocument.Document == null && nullDocument.RemovedCount == 0 &&
+                      nullDocument.RuleId == rule.RuleId && nullDocument.Message.Contains("模型文档为空"),
+                    $"S3-R: {rule.RuleId} 文档为 null 应明确失败且不返回文档");
+                Check(!emptyDocument.Success && emptyDocument.Document == null && emptyDocument.RemovedCount == 0 &&
+                      emptyDocument.RuleId == rule.RuleId && emptyDocument.Message.Contains("没有网格"),
+                    $"S3-R: {rule.RuleId} 空文档（无网格）应明确失败且不返回部分修复文档");
+            }
+
+            // ---------- 非法索引 / 越界索引 / 非法引用：必须明确失败、不部分修复、不改源文档 ----------
+            ModelDocument badPosOutOfRange = NewMinimalRepairDocument();
+            badPosOutOfRange.Meshes[0].Faces[0].PositionIndices[0] = 7;
+            string badPosSnapshot = BuildRepairDocumentSnapshot(badPosOutOfRange);
+            ModelRepairRuleResult badPosResult = ApplyRepairRule(vertexRule, badPosOutOfRange);
+            Check(!badPosResult.Success && badPosResult.Document == null && badPosResult.RemovedCount == 0 &&
+                  badPosResult.RuleId == vertexRule.RuleId &&
+                  badPosResult.Message.Contains("顶点索引") && badPosResult.Message.Contains("越界") &&
+                  BuildRepairDocumentSnapshot(badPosOutOfRange) == badPosSnapshot,
+                "S3-R: 面顶点索引越界时顶点规则应明确失败、不返回文档且源文档不变");
+            ModelRepairRuleResult crossRuleOnBadDoc = ApplyRepairRule(texCoordRule, badPosOutOfRange);
+            Check(!crossRuleOnBadDoc.Success && crossRuleOnBadDoc.Document == null &&
+                  crossRuleOnBadDoc.Message.Contains("顶点索引"),
+                "S3-R: 文档存在非法顶点索引时其他规则也应整篇校验失败，不做部分修复");
+
+            ModelDocument badPosNegative = NewMinimalRepairDocument();
+            badPosNegative.Meshes[0].Faces[0].PositionIndices[1] = -1;
+            string badPosNegativeSnapshot = BuildRepairDocumentSnapshot(badPosNegative);
+            ModelRepairRuleResult badPosNegativeResult = ApplyRepairRule(vertexRule, badPosNegative);
+            Check(!badPosNegativeResult.Success && badPosNegativeResult.Document == null &&
+                  badPosNegativeResult.Message.Contains("顶点索引") && badPosNegativeResult.Message.Contains("非法") &&
+                  BuildRepairDocumentSnapshot(badPosNegative) == badPosNegativeSnapshot,
+                "S3-R: 面顶点索引为负数时顶点规则应明确失败（非法索引），不改源文档");
+
+            ModelDocument badTexOutOfRange = NewMinimalRepairDocument();
+            badTexOutOfRange.Meshes[0].Faces[0].TexCoordIndices[0] = 9;
+            string badTexSnapshot = BuildRepairDocumentSnapshot(badTexOutOfRange);
+            ModelRepairRuleResult badTexResult = ApplyRepairRule(texCoordRule, badTexOutOfRange);
+            Check(!badTexResult.Success && badTexResult.Document == null && badTexResult.RemovedCount == 0 &&
+                  badTexResult.Message.Contains("纹理坐标索引") && badTexResult.Message.Contains("越界") &&
+                  BuildRepairDocumentSnapshot(badTexOutOfRange) == badTexSnapshot,
+                "S3-R: 纹理坐标索引越界时 UV 规则应明确失败，不返回部分修复文档");
+
+            ModelDocument badTexNegative = NewMinimalRepairDocument();
+            badTexNegative.Meshes[0].Faces[0].TexCoordIndices[1] = -2;
+            ModelRepairRuleResult badTexNegativeResult = ApplyRepairRule(texCoordRule, badTexNegative);
+            Check(!badTexNegativeResult.Success && badTexNegativeResult.Document == null &&
+                  badTexNegativeResult.Message.Contains("纹理坐标索引") && badTexNegativeResult.Message.Contains("越界或非法"),
+                "S3-R: 纹理坐标索引小于 -1（非法缺失标记）时 UV 规则应明确失败");
+
+            ModelDocument badNormalOutOfRange = NewMinimalRepairDocument();
+            badNormalOutOfRange.Meshes[0].Faces[0].NormalIndices[0] = 6;
+            string badNormalSnapshot = BuildRepairDocumentSnapshot(badNormalOutOfRange);
+            ModelRepairRuleResult badNormalResult = ApplyRepairRule(normalRule, badNormalOutOfRange);
+            Check(!badNormalResult.Success && badNormalResult.Document == null && badNormalResult.RemovedCount == 0 &&
+                  badNormalResult.Message.Contains("法线索引") && badNormalResult.Message.Contains("越界") &&
+                  BuildRepairDocumentSnapshot(badNormalOutOfRange) == badNormalSnapshot,
+                "S3-R: 法线索引越界时法线规则应明确失败，不返回部分修复文档");
+
+            ModelDocument badNormalNegative = NewMinimalRepairDocument();
+            badNormalNegative.Meshes[0].Faces[0].NormalIndices[1] = -3;
+            ModelRepairRuleResult badNormalNegativeResult = ApplyRepairRule(normalRule, badNormalNegative);
+            Check(!badNormalNegativeResult.Success && badNormalNegativeResult.Document == null &&
+                  badNormalNegativeResult.Message.Contains("法线索引"),
+                "S3-R: 法线索引小于 -1（非法缺失标记）时法线规则应明确失败");
+
+            ModelDocument badMaterialDoc = NewMinimalRepairDocument();
+            badMaterialDoc.Meshes[0].Faces[0] = new ModelFace(
+                badMaterialDoc.Meshes[0].Faces[0].PositionIndices,
+                badMaterialDoc.Meshes[0].Faces[0].TexCoordIndices,
+                badMaterialDoc.Meshes[0].Faces[0].NormalIndices,
+                5);
+            string badMaterialSnapshot = BuildRepairDocumentSnapshot(badMaterialDoc);
+            ModelRepairRuleResult badMaterialResult = ApplyRepairRule(vertexRule, badMaterialDoc);
+            Check(!badMaterialResult.Success && badMaterialResult.Document == null &&
+                  badMaterialResult.Message.Contains("材质索引") &&
+                  BuildRepairDocumentSnapshot(badMaterialDoc) == badMaterialSnapshot,
+                "S3-R: 面材质索引超出范围时规则应明确失败且不改源文档");
+
+            ModelDocument badNodeDoc = NewMinimalRepairDocument();
+            badNodeDoc.Meshes[0].Faces[0].NodeIndex = 3;
+            ModelRepairRuleResult badNodeResult = ApplyRepairRule(vertexRule, badNodeDoc);
+            Check(!badNodeResult.Success && badNodeResult.Document == null &&
+                  badNodeResult.Message.Contains("节点索引"),
+                "S3-R: 面节点索引超出范围时规则应明确失败");
+
+            ModelDocument badNullFaceDoc = NewMinimalRepairDocument();
+            badNullFaceDoc.Meshes[0].Faces.Add(null);
+            ModelRepairRuleResult badNullFaceResult = ApplyRepairRule(vertexRule, badNullFaceDoc);
+            Check(!badNullFaceResult.Success && badNullFaceResult.Document == null &&
+                  badNullFaceResult.Message.Contains("为 null"),
+                "S3-R: 面列表中包含 null 时规则应明确失败而不抛出异常");
+
+            ModelDocument badHierarchyDoc = NewMinimalRepairDocument();
+            badHierarchyDoc.Hierarchy.Add(new ModelNode { Name = "Bad", ParentIndex = 5, MeshIndex = 0 });
+            ModelRepairRuleResult badHierarchyResult = ApplyRepairRule(vertexRule, badHierarchyDoc);
+            Check(!badHierarchyResult.Success && badHierarchyResult.Document == null &&
+                  badHierarchyResult.Message.Contains("父节点索引"),
+                "S3-R: 层级父节点索引非法时规则应明确失败");
+
+            // 合法最小程序化文档：三条规则应均成功且 0 删除（所有数据都被引用）
+            ModelDocument minimalDoc = NewMinimalRepairDocument();
+            string minimalSnapshot = BuildRepairDocumentSnapshot(minimalDoc);
+            ModelRepairRuleResult minV = ApplyRepairRule(vertexRule, minimalDoc);
+            ModelRepairRuleResult minT = ApplyRepairRule(texCoordRule, minimalDoc);
+            ModelRepairRuleResult minN = ApplyRepairRule(normalRule, minimalDoc);
+            Check(minV.Success && minT.Success && minN.Success &&
+                  minV.RemovedCount == 0 && minT.RemovedCount == 0 && minN.RemovedCount == 0 &&
+                  BuildRepairDocumentSnapshot(minimalDoc) == minimalSnapshot,
+                "S3-R: 合法程序化文档（含 -1 缺失角点）三条规则应成功且 0 删除，源文档不变");
+
+            // ---------- 程序化精确混合映射：-1 与空数组混合 ----------
+            ModelDocument mixedProgrammatic = NewMinimalRepairDocument();
+            mixedProgrammatic.Meshes[0].TexCoords.Clear();
+            mixedProgrammatic.Meshes[0].TexCoords.Add(new ModelVector2(9f, 9f));   // #0 未使用
+            mixedProgrammatic.Meshes[0].TexCoords.Add(new ModelVector2(0f, 0f));   // #1 使用
+            mixedProgrammatic.Meshes[0].TexCoords.Add(new ModelVector2(8f, 8f));   // #2 未使用
+            mixedProgrammatic.Meshes[0].TexCoords.Add(new ModelVector2(1f, 0f));   // #3 使用
+            mixedProgrammatic.Meshes[0].TexCoords.Add(new ModelVector2(7f, 7f));   // #4 未使用
+            mixedProgrammatic.Meshes[0].Normals.Clear();
+            mixedProgrammatic.Meshes[0].Normals.Add(new ModelVector3(0f, 0f, 0f)); // #0 使用（保留原值 0 向量，不修改数值）
+            mixedProgrammatic.Meshes[0].Normals.Add(new ModelVector3(6f, 6f, 6f)); // #1 未使用
+            mixedProgrammatic.Meshes[0].Normals.Add(new ModelVector3(0f, 1f, 0f)); // #2 使用
+            mixedProgrammatic.Meshes[0].Normals.Add(new ModelVector3(5f, 5f, 5f)); // #3 未使用
+            mixedProgrammatic.Meshes[0].Faces.Clear();
+            mixedProgrammatic.Meshes[0].Faces.Add(new ModelFace(new[] { 0, 1, 2 }, new[] { -1, 1, 3 }, new[] { 2, -1, 0 }, 0));
+            mixedProgrammatic.Meshes[0].Faces.Add(new ModelFace(new[] { 0, 1, 2 }, null, new[] { -1, -1, -1 }, 0));
+            string mixedProgrammaticSnapshot = BuildRepairDocumentSnapshot(mixedProgrammatic);
+            ModelRepairRuleResult mpT = ApplyRepairRule(texCoordRule, mixedProgrammatic);
+            ModelRepairRuleResult mpN = ApplyRepairRule(normalRule, mixedProgrammatic);
+            Check(mpT.Success && mpT.RemovedCount == 3 &&
+                  mpT.Document.Meshes[0].TexCoords.Count == 2 &&
+                  mpT.Document.Meshes[0].TexCoords[0].X == 0f && mpT.Document.Meshes[0].TexCoords[0].Y == 0f &&
+                  mpT.Document.Meshes[0].TexCoords[1].X == 1f && mpT.Document.Meshes[0].TexCoords[1].Y == 0f &&
+                  SequenceEqual(mpT.Document.Meshes[0].Faces[0].TexCoordIndices, -1, 0, 1) &&
+                  mpT.Document.Meshes[0].Faces[1].TexCoordIndices.Length == 0 &&
+                  BuildRepairDocumentSnapshot(mixedProgrammatic) == mixedProgrammaticSnapshot,
+                "S3-R: UV 规则应删除 3 个未引用 UV，保留 -1 缺失标记与空数组，并正确重映射有效索引");
+            Check(mpN.Success && mpN.RemovedCount == 2 &&
+                  mpN.Document.Meshes[0].Normals.Count == 2 &&
+                  mpN.Document.Meshes[0].Normals[0].X == 0f && mpN.Document.Meshes[0].Normals[0].Y == 0f && mpN.Document.Meshes[0].Normals[0].Z == 0f &&
+                  mpN.Document.Meshes[0].Normals[1].Y == 1f &&
+                  SequenceEqual(mpN.Document.Meshes[0].Faces[0].NormalIndices, 1, -1, 0) &&
+                  SequenceEqual(mpN.Document.Meshes[0].Faces[1].NormalIndices, -1, -1, -1) &&
+                  BuildRepairDocumentSnapshot(mixedProgrammatic) == mixedProgrammaticSnapshot,
+                "S3-R: 法线规则应删除 2 个未引用法线，保留 -1 缺失标记，并正确重映射有效索引（不修改法线数值）");
+        }
+
+        private static ModelRepairRuleResult ApplyRepairRule(IModelRepairRule rule, ModelDocument document)
+        {
+            return rule.Apply(new ModelRepairContext(document));
+        }
+
+        private static ModelDocument ReadRepairFixture(ObjModelCodec codec, string fileName)
+        {
+            ModelReadResult read = codec.Read(RepairFixture(fileName));
+            Check(read.Success && read.Document != null, "S3-R: 修复夹具应成功读取：" + fileName);
+            return read.Document;
+        }
+
+        private static string RepairFixture(string fileName)
+        {
+            return Path.Combine(_dir, "repair", fileName);
+        }
+
+        private static ModelDocument NewMinimalRepairDocument()
+        {
+            ModelCapabilities capabilities =
+                ModelCapabilities.Recognize | ModelCapabilities.Read | ModelCapabilities.Inspect |
+                ModelCapabilities.Mesh | ModelCapabilities.Normals | ModelCapabilities.TexCoords |
+                ModelCapabilities.Materials;
+            var doc = new ModelDocument("obj", capabilities, @"C:\source\minimal.obj");
+            doc.Materials.Add(new ModelMaterial { Name = "m" });
+            var mesh = new ModelMesh { Name = "minimal" };
+            mesh.Positions.Add(new ModelVector3(0f, 0f, 0f));
+            mesh.Positions.Add(new ModelVector3(1f, 0f, 0f));
+            mesh.Positions.Add(new ModelVector3(0f, 1f, 0f));
+            mesh.TexCoords.Add(new ModelVector2(0f, 0f));
+            mesh.TexCoords.Add(new ModelVector2(1f, 0f));
+            mesh.Normals.Add(new ModelVector3(0f, 0f, 1f));
+            mesh.Normals.Add(new ModelVector3(0f, 1f, 0f));
+            mesh.Faces.Add(new ModelFace(new[] { 0, 1, 2 }, new[] { 0, 1, -1 }, new[] { 1, -1, 0 }, 0));
+            doc.Meshes.Add(mesh);
+            return doc;
+        }
+
+        private static ModelDocument NewRichRepairDocument()
+        {
+            ModelCapabilities capabilities =
+                ModelCapabilities.Recognize | ModelCapabilities.Read | ModelCapabilities.Inspect |
+                ModelCapabilities.Write | ModelCapabilities.Mesh | ModelCapabilities.Normals |
+                ModelCapabilities.TexCoords | ModelCapabilities.Materials | ModelCapabilities.Textures |
+                ModelCapabilities.Hierarchy | ModelCapabilities.Skins | ModelCapabilities.Animations;
+            var doc = new ModelDocument("obj", capabilities, @"C:\source\rich.obj");
+            doc.Hierarchy.Add(new ModelNode { Name = "Root", ParentIndex = -1, MeshIndex = 0 });
+            doc.Hierarchy.Add(new ModelNode { Name = "Group", ParentIndex = 0, MeshIndex = 0 });
+            doc.Hierarchy.Add(new ModelNode { Name = "Second", ParentIndex = -1, MeshIndex = 1 });
+            doc.Materials.Add(new ModelMaterial
+            {
+                Name = "unused_mat",
+                DiffuseColor = new ModelVector3(0.1f, 0.2f, 0.3f),
+                DiffuseTextureIndex = 1
+            });
+            doc.Materials.Add(new ModelMaterial
+            {
+                Name = "used_mat",
+                DiffuseColor = new ModelVector3(0.4f, 0.5f, 0.6f),
+                DiffuseTextureIndex = 0
+            });
+            doc.Textures.Add(new ModelTexture { Name = "tex0", Path = "textures/tex0.png", IsEmbedded = false });
+            doc.Textures.Add(new ModelTexture { Name = "tex1", Path = "textures/tex1.png", IsEmbedded = true });
+            doc.MaterialLibraryReferences.Add("original.mtl");
+            doc.Warnings.Add("parse warning");
+
+            var mesh1 = new ModelMesh { Name = "mesh1" };
+            mesh1.Positions.Add(new ModelVector3(0f, 0f, 0f));
+            mesh1.Positions.Add(new ModelVector3(1f, 0f, 0f));
+            mesh1.Positions.Add(new ModelVector3(0f, 1f, 0f));
+            mesh1.Positions.Add(new ModelVector3(9f, 9f, 9f));
+            mesh1.TexCoords.Add(new ModelVector2(9f, 9f));
+            mesh1.TexCoords.Add(new ModelVector2(0f, 0f));
+            mesh1.TexCoords.Add(new ModelVector2(1f, 0f));
+            mesh1.TexCoords.Add(new ModelVector2(0f, 1f));
+            mesh1.TexCoords.Add(new ModelVector2(8f, 8f));
+            mesh1.Normals.Add(new ModelVector3(0f, 0f, 1f));
+            mesh1.Normals.Add(new ModelVector3(7f, 7f, 7f));
+            mesh1.Normals.Add(new ModelVector3(0f, 1f, 0f));
+            mesh1.Normals.Add(new ModelVector3(6f, 6f, 6f));
+            mesh1.Faces.Add(new ModelFace(new[] { 0, 1, 2 }, new[] { -1, 1, 2 }, new[] { 0, -1, 2 }, 1) { NodeIndex = 1 });
+            mesh1.Faces.Add(new ModelFace(new[] { 1, 2, 0 }, new[] { 1, 2, 3 }, new[] { 0, 2, 0 }, 0) { NodeIndex = 0 });
+            doc.Meshes.Add(mesh1);
+
+            var mesh2 = new ModelMesh { Name = "mesh2" };
+            mesh2.Positions.Add(new ModelVector3(0f, 0f, 0f));
+            mesh2.Positions.Add(new ModelVector3(2f, 0f, 0f));
+            mesh2.Positions.Add(new ModelVector3(0f, 2f, 0f));
+            mesh2.TexCoords.Add(new ModelVector2(0f, 0f));
+            mesh2.TexCoords.Add(new ModelVector2(0.5f, 0.5f));
+            mesh2.Normals.Add(new ModelVector3(0f, 0f, 1f));
+            mesh2.Faces.Add(new ModelFace(new[] { 0, 1, 2 }, new[] { 1, 1, 1 }, new[] { 0, 0, 0 }, 1) { NodeIndex = 2 });
+            doc.Meshes.Add(mesh2);
+            return doc;
+        }
+
+        private static void CheckRepairResultIsolated(ModelDocument source, ModelDocument result, string label)
+        {
+            bool isolated = source != null && result != null && !ReferenceEquals(source, result) &&
+                            !ReferenceEquals(source.Meshes, result.Meshes) &&
+                            !ReferenceEquals(source.Hierarchy, result.Hierarchy) &&
+                            !ReferenceEquals(source.Materials, result.Materials) &&
+                            !ReferenceEquals(source.Textures, result.Textures) &&
+                            !ReferenceEquals(source.MaterialLibraryReferences, result.MaterialLibraryReferences) &&
+                            !ReferenceEquals(source.Warnings, result.Warnings) &&
+                            source.Meshes.Count == result.Meshes.Count &&
+                            source.Hierarchy.Count == result.Hierarchy.Count &&
+                            source.Materials.Count == result.Materials.Count &&
+                            source.Textures.Count == result.Textures.Count;
+
+            if (isolated)
+            {
+                for (int i = 0; i < source.Hierarchy.Count; i++)
+                {
+                    if (source.Hierarchy[i] != null && result.Hierarchy[i] != null &&
+                        ReferenceEquals(source.Hierarchy[i], result.Hierarchy[i]))
+                    {
+                        isolated = false;
+                    }
+                }
+
+                for (int i = 0; i < source.Materials.Count; i++)
+                {
+                    if (source.Materials[i] != null && result.Materials[i] != null &&
+                        ReferenceEquals(source.Materials[i], result.Materials[i]))
+                    {
+                        isolated = false;
+                    }
+                }
+
+                for (int i = 0; i < source.Textures.Count; i++)
+                {
+                    if (source.Textures[i] != null && result.Textures[i] != null &&
+                        ReferenceEquals(source.Textures[i], result.Textures[i]))
+                    {
+                        isolated = false;
+                    }
+                }
+
+                for (int mi = 0; mi < source.Meshes.Count && isolated; mi++)
+                {
+                    ModelMesh a = source.Meshes[mi];
+                    ModelMesh b = result.Meshes[mi];
+                    if (a == null || b == null || ReferenceEquals(a, b) ||
+                        ReferenceEquals(a.Positions, b.Positions) ||
+                        ReferenceEquals(a.TexCoords, b.TexCoords) ||
+                        ReferenceEquals(a.Normals, b.Normals) ||
+                        ReferenceEquals(a.Faces, b.Faces) ||
+                        a.Faces.Count != b.Faces.Count)
+                    {
+                        isolated = false;
+                        break;
+                    }
+
+                    for (int fi = 0; fi < a.Faces.Count; fi++)
+                    {
+                        ModelFace fa = a.Faces[fi];
+                        ModelFace fb = b.Faces[fi];
+                        if (fa == null || fb == null || ReferenceEquals(fa, fb) ||
+                            ReferenceEquals(fa.PositionIndices, fb.PositionIndices) ||
+                            ArraysShareMutableStorage(fa.TexCoordIndices, fb.TexCoordIndices) ||
+                            ArraysShareMutableStorage(fa.NormalIndices, fb.NormalIndices))
+                        {
+                            isolated = false;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            Check(isolated, $"S3-R: {label}返回的新文档应与源文档不共享任何可变集合/对象/数组引用");
+        }
+
+        private static bool ArraysShareMutableStorage(int[] a, int[] b)
+        {
+            if (ReferenceEquals(a, b))
+            {
+                // 空数组是不可变单例（Array.Empty），不视为共享可变集合。
+                return a != null && a.Length > 0;
+            }
+
+            return false;
+        }
+
+        private static string BuildRepairDocumentSnapshot(ModelDocument doc)
+        {
+            if (doc == null)
+            {
+                return "<null>";
+            }
+
+            var sb = new StringBuilder();
+            sb.Append("format=").Append(doc.SourceFormat)
+                .Append("|caps=").Append((int)doc.Capabilities)
+                .Append("|source=").Append(doc.SourcePath).Append('\n');
+
+            sb.Append("hierarchy=").Append(doc.Hierarchy.Count).Append('\n');
+            for (int i = 0; i < doc.Hierarchy.Count; i++)
+            {
+                ModelNode node = doc.Hierarchy[i];
+                sb.Append("  node ").Append(i).Append('=');
+                if (node == null)
+                {
+                    sb.Append("<null>");
+                }
+                else
+                {
+                    sb.Append(node.Name ?? "<null>").Append('|').Append(node.ParentIndex).Append('|').Append(node.MeshIndex);
+                }
+
+                sb.Append('\n');
+            }
+
+            sb.Append("materials=").Append(doc.Materials.Count).Append('\n');
+            for (int i = 0; i < doc.Materials.Count; i++)
+            {
+                ModelMaterial material = doc.Materials[i];
+                sb.Append("  material ").Append(i).Append('=');
+                if (material == null)
+                {
+                    sb.Append("<null>");
+                }
+                else
+                {
+                    sb.Append(material.Name ?? "<null>").Append('|')
+                        .Append(FormatRepairFloat(material.DiffuseColor.X)).Append(',')
+                        .Append(FormatRepairFloat(material.DiffuseColor.Y)).Append(',')
+                        .Append(FormatRepairFloat(material.DiffuseColor.Z)).Append('|')
+                        .Append(material.DiffuseTextureIndex);
+                }
+
+                sb.Append('\n');
+            }
+
+            sb.Append("textures=").Append(doc.Textures.Count).Append('\n');
+            for (int i = 0; i < doc.Textures.Count; i++)
+            {
+                ModelTexture texture = doc.Textures[i];
+                sb.Append("  texture ").Append(i).Append('=');
+                if (texture == null)
+                {
+                    sb.Append("<null>");
+                }
+                else
+                {
+                    sb.Append(texture.Name ?? "<null>").Append('|').Append(texture.Path ?? "<null>").Append('|').Append(texture.IsEmbedded);
+                }
+
+                sb.Append('\n');
+            }
+
+            sb.Append("mtllibs=").Append(doc.MaterialLibraryReferences.Count).Append('\n');
+            for (int i = 0; i < doc.MaterialLibraryReferences.Count; i++)
+            {
+                sb.Append("  mtllib ").Append(i).Append('=').Append(doc.MaterialLibraryReferences[i] ?? "<null>").Append('\n');
+            }
+
+            sb.Append("warnings=").Append(doc.Warnings.Count).Append('\n');
+            for (int i = 0; i < doc.Warnings.Count; i++)
+            {
+                sb.Append("  warning ").Append(i).Append('=').Append(doc.Warnings[i] ?? "<null>").Append('\n');
+            }
+
+            sb.Append("meshes=").Append(doc.Meshes.Count).Append('\n');
+            for (int mi = 0; mi < doc.Meshes.Count; mi++)
+            {
+                ModelMesh mesh = doc.Meshes[mi];
+                sb.Append("  mesh ").Append(mi).Append('=');
+                if (mesh == null)
+                {
+                    sb.Append("<null>\n");
+                    continue;
+                }
+
+                sb.Append(mesh.Name ?? "<null>")
+                    .Append("|v=").Append(mesh.Positions.Count)
+                    .Append("|vt=").Append(mesh.TexCoords.Count)
+                    .Append("|vn=").Append(mesh.Normals.Count)
+                    .Append("|f=").Append(mesh.Faces.Count).Append('\n');
+
+                for (int i = 0; i < mesh.Positions.Count; i++)
+                {
+                    ModelVector3 p = mesh.Positions[i];
+                    sb.Append("    v ").Append(i).Append('=').Append(FormatRepairFloat(p.X)).Append(',')
+                        .Append(FormatRepairFloat(p.Y)).Append(',').Append(FormatRepairFloat(p.Z)).Append('\n');
+                }
+
+                for (int i = 0; i < mesh.TexCoords.Count; i++)
+                {
+                    ModelVector2 t = mesh.TexCoords[i];
+                    sb.Append("    vt ").Append(i).Append('=').Append(FormatRepairFloat(t.X)).Append(',')
+                        .Append(FormatRepairFloat(t.Y)).Append('\n');
+                }
+
+                for (int i = 0; i < mesh.Normals.Count; i++)
+                {
+                    ModelVector3 n = mesh.Normals[i];
+                    sb.Append("    vn ").Append(i).Append('=').Append(FormatRepairFloat(n.X)).Append(',')
+                        .Append(FormatRepairFloat(n.Y)).Append(',').Append(FormatRepairFloat(n.Z)).Append('\n');
+                }
+
+                for (int fi = 0; fi < mesh.Faces.Count; fi++)
+                {
+                    ModelFace face = mesh.Faces[fi];
+                    sb.Append("    face ").Append(fi).Append('=');
+                    if (face == null)
+                    {
+                        sb.Append("<null>");
+                    }
+                    else
+                    {
+                        sb.Append("p[").Append(string.Join(",", face.PositionIndices)).Append("]|vt[")
+                            .Append(string.Join(",", face.TexCoordIndices)).Append("]|vn[")
+                            .Append(string.Join(",", face.NormalIndices)).Append("]|mat=")
+                            .Append(face.MaterialIndex).Append("|node=").Append(face.NodeIndex);
+                    }
+
+                    sb.Append('\n');
+                }
+            }
+
+            return sb.ToString();
+        }
+
+        private static string FormatRepairFloat(float value)
+        {
+            return value.ToString("G9", CultureInfo.InvariantCulture);
         }
 
         private static bool HasIssue(ModelInspectionReport report, string code, ModelIssueSeverity severity, string location)
