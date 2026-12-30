@@ -80,6 +80,12 @@ namespace AssetRepairTool.UI
         private void Start()
         {
             Initialize();
+
+            // 独立构建可选冒烟测试：仅在命令行显式带 -art-smoke-test 时执行，正常启动不受影响。
+            if (RuntimeSmokeTest.TryRun())
+            {
+                Application.Quit(RuntimeSmokeTest.LastFailedCount == 0 ? 0 : 1);
+            }
         }
 
         private void Initialize()
