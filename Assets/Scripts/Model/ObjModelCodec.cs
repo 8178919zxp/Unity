@@ -9,10 +9,11 @@ namespace AssetRepairTool.Model
 {
     /// <summary>
     /// OBJ 编解码器（S2）。当前实现只读解析与另存导出，不实现自动修复或 UI 接入：
-    /// - Read / Inspect：解析 v / vt / vn / f / o / g / mtllib / usemtl，支持正负索引与
+    /// - Read：解析 v / vt / vn / f / o / g / mtllib / usemtl，支持正负索引与
     ///   v、v/vt、v//vn、v/vt/vn 四种面角点形式；多边形保留原始顶点数量与顺序，不三角化；
     /// - Write：另存为新文件（禁止覆盖源文件/写入源目录），输出 OBJ 与配套最简 MTL（仅 newmtl/Kd）；
     ///   正负索引在读取阶段已解析为 0 基下标，写出时统一输出正索引，不会产生索引错乱；
+    /// - Inspect：在解析成功后追加只读语义检测（缺失法线/UV、退化面、重复顶点、零法线、超大坐标、未使用数据、材质/节点一致性等，见 ObjSemanticInspector）；
     /// - 未知指令忽略但按指令聚合记录警告，不静默丢弃；额外分量当前数据模型不保存时记录警告；
     /// - 资源上限（文件大小、行长度、顶点/面/节点/材质数量）超限时明确失败，不崩溃。
     /// 映射说明：所有 v/vt/vn 按源文件顺序保存在单个 ModelMesh 中（保持原始索引），
@@ -78,7 +79,20 @@ namespace AssetRepairTool.Model
 
         public ModelInspectionReport Inspect(string fullPath)
         {
-            return Parse(fullPath).Report;
+            ParseOutcome outcome = Parse(fullPath);
+            if (outcome.Document == null || outcome.Report == null)
+            {
+                return outcome.Report ?? ModelInspectionReport.Unsupported(
+                    FormatIdValue,
+                    fullPath ?? string.Empty,
+                    ObjCapabilities,
+                    string.IsNullOrEmpty(outcome.ErrorMessage) ? "OBJ 检测失败。" : outcome.ErrorMessage,
+                    outcome.ErrorCode == ModelErrorCode.None ? ModelErrorCode.UnexpectedError : outcome.ErrorCode,
+                    "inspection_error");
+            }
+
+            // 解析成功后再执行只读语义检测（不修改文档与源文件）；Read 的报告保持解析阶段语义。
+            return ObjSemanticInspector.BuildReport(outcome.Document, outcome.Report);
         }
 
         /// <summary>
@@ -96,7 +110,7 @@ namespace AssetRepairTool.Model
         {
             if (string.IsNullOrWhiteSpace(fullPath))
             {
-                return CreateFailure(ModelErrorCode.InvalidPath, "OBJ 文件路径为空。", string.Empty);
+                return CreateFailure(ModelErrorCode.InvalidPath, "OBJ 文件路径为空。", string.Empty, "invalid_path");
             }
 
             string resolvedPath;
@@ -106,17 +120,17 @@ namespace AssetRepairTool.Model
             }
             catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException || ex is SecurityException)
             {
-                return CreateFailure(ModelErrorCode.InvalidPath, $"OBJ 文件路径非法：{fullPath}（{ex.Message}）", fullPath);
+                return CreateFailure(ModelErrorCode.InvalidPath, $"OBJ 文件路径非法：{fullPath}（{ex.Message}）", fullPath, "invalid_path");
             }
 
             if (Directory.Exists(resolvedPath))
             {
-                return CreateFailure(ModelErrorCode.InvalidPath, $"路径是目录而不是 OBJ 文件：{resolvedPath}", resolvedPath);
+                return CreateFailure(ModelErrorCode.InvalidPath, $"路径是目录而不是 OBJ 文件：{resolvedPath}", resolvedPath, "invalid_path");
             }
 
             if (!File.Exists(resolvedPath))
             {
-                return CreateFailure(ModelErrorCode.FileNotFound, $"OBJ 文件不存在：{resolvedPath}", resolvedPath);
+                return CreateFailure(ModelErrorCode.FileNotFound, $"OBJ 文件不存在：{resolvedPath}", resolvedPath, "file_not_found");
             }
 
             long fileSize;
@@ -125,26 +139,27 @@ namespace AssetRepairTool.Model
                 var fileInfo = new FileInfo(resolvedPath);
                 if (!fileInfo.Exists)
                 {
-                    return CreateFailure(ModelErrorCode.FileNotFound, $"OBJ 文件不存在：{resolvedPath}", resolvedPath);
+                    return CreateFailure(ModelErrorCode.FileNotFound, $"OBJ 文件不存在：{resolvedPath}", resolvedPath, "file_not_found");
                 }
 
                 fileSize = fileInfo.Length;
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is SecurityException)
             {
-                return CreateFailure(ModelErrorCode.Unreadable, $"无法读取 OBJ 文件信息：{ex.Message}", resolvedPath);
+                return CreateFailure(ModelErrorCode.Unreadable, $"无法读取 OBJ 文件信息：{ex.Message}", resolvedPath, "unreadable");
             }
             catch (Exception ex)
             {
                 return CreateFailure(
                     ModelErrorCode.UnexpectedError,
                     $"读取 OBJ 文件信息时发生异常：{ex.GetType().Name}: {ex.Message}",
-                    resolvedPath);
+                    resolvedPath,
+                    "inspection_error");
             }
 
             if (fileSize <= 0)
             {
-                return CreateFailure(ModelErrorCode.InvalidData, $"OBJ 文件为空（0 字节）：{resolvedPath}", resolvedPath);
+                return CreateFailure(ModelErrorCode.InvalidData, $"OBJ 文件为空（0 字节）：{resolvedPath}", resolvedPath, "empty_file");
             }
 
             if (fileSize > MaxFileSizeBytes)
@@ -152,7 +167,8 @@ namespace AssetRepairTool.Model
                 return CreateFailure(
                     ModelErrorCode.LimitExceeded,
                     $"OBJ 文件过大：{fileSize} 字节，超过解析上限 {MaxFileSizeBytes} 字节。",
-                    resolvedPath);
+                    resolvedPath,
+                    "limit_exceeded");
             }
 
             var parser = new ObjParser(resolvedPath);
@@ -166,28 +182,36 @@ namespace AssetRepairTool.Model
             }
             catch (DecoderFallbackException ex)
             {
-                return parser.CreateFailure(ModelErrorCode.InvalidFormat, $"OBJ 文件包含无效的 UTF-8 字节序列：{ex.Message}");
+                return parser.CreateFailure(ModelErrorCode.InvalidFormat, $"OBJ 文件包含无效的 UTF-8 字节序列：{ex.Message}", "invalid_encoding");
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is SecurityException)
             {
-                return parser.CreateFailure(ModelErrorCode.Unreadable, $"无法读取 OBJ 文件：{ex.Message}");
+                return parser.CreateFailure(ModelErrorCode.Unreadable, $"无法读取 OBJ 文件：{ex.Message}", "unreadable");
             }
             catch (Exception ex)
             {
                 return parser.CreateFailure(
                     ModelErrorCode.UnexpectedError,
-                    $"解析 OBJ 文件时发生异常：{ex.GetType().Name}: {ex.Message}");
+                    $"解析 OBJ 文件时发生异常：{ex.GetType().Name}: {ex.Message}",
+                    "inspection_error");
             }
         }
 
-        private static ParseOutcome CreateFailure(ModelErrorCode errorCode, string message, string pathForReport)
+        private static ParseOutcome CreateFailure(
+            ModelErrorCode errorCode,
+            string message,
+            string pathForReport,
+            string issueCode = null,
+            string location = "")
         {
             ModelInspectionReport report = ModelInspectionReport.Unsupported(
                 FormatIdValue,
                 pathForReport,
                 ObjCapabilities,
                 message,
-                errorCode);
+                errorCode,
+                issueCode,
+                location);
             return new ParseOutcome
             {
                 Document = null,
@@ -236,14 +260,18 @@ namespace AssetRepairTool.Model
 
         private sealed class LineError
         {
-            public LineError(ModelErrorCode code, string message)
+            public LineError(ModelErrorCode code, string message, string issueCode, string location)
             {
                 Code = code;
                 Message = message;
+                IssueCode = issueCode;
+                Location = location;
             }
 
             public ModelErrorCode Code { get; }
             public string Message { get; }
+            public string IssueCode { get; }
+            public string Location { get; }
         }
 
         private sealed class UnknownDirectiveInfo
@@ -387,21 +415,23 @@ namespace AssetRepairTool.Model
                     LineError error = ProcessLine(line, lineReader.LineNumber);
                     if (error != null)
                     {
-                        return CreateFailure(error.Code, error.Message);
+                        return CreateFailure(error.Code, error.Message, error.IssueCode, error.Location);
                     }
                 }
 
                 return BuildSuccess();
             }
 
-            public ParseOutcome CreateFailure(ModelErrorCode errorCode, string message)
+            public ParseOutcome CreateFailure(ModelErrorCode errorCode, string message, string issueCode = null, string location = "")
             {
                 ModelInspectionReport report = ModelInspectionReport.Unsupported(
                     FormatIdValue,
                     _resolvedPath,
                     ObjCapabilities,
                     message,
-                    errorCode);
+                    errorCode,
+                    issueCode,
+                    location);
                 return new ParseOutcome
                 {
                     Document = null,
@@ -514,7 +544,7 @@ namespace AssetRepairTool.Model
                     !TryParseFloat(tokens[1], out float y) ||
                     !TryParseFloat(tokens[2], out float z))
                 {
-                    return Syntax(lineNumber, "v 指令包含无效数值（不允许 NaN、Infinity 或非数字）。");
+                    return Syntax(lineNumber, "v 指令包含无效数值（不允许 NaN、Infinity 或非数字）。", "invalid_float");
                 }
 
                 if (tokens.Length > 3)
@@ -546,7 +576,7 @@ namespace AssetRepairTool.Model
 
                 if (!TryParseFloat(tokens[0], out float u))
                 {
-                    return Syntax(lineNumber, "vt 指令包含无效数值（不允许 NaN、Infinity 或非数字）。");
+                    return Syntax(lineNumber, "vt 指令包含无效数值（不允许 NaN、Infinity 或非数字）。", "invalid_float");
                 }
 
                 float v = 0f;
@@ -561,7 +591,7 @@ namespace AssetRepairTool.Model
                 }
                 else if (!TryParseFloat(tokens[1], out v))
                 {
-                    return Syntax(lineNumber, "vt 指令包含无效数值（不允许 NaN、Infinity 或非数字）。");
+                    return Syntax(lineNumber, "vt 指令包含无效数值（不允许 NaN、Infinity 或非数字）。", "invalid_float");
                 }
 
                 if (tokens.Length > 2)
@@ -595,7 +625,7 @@ namespace AssetRepairTool.Model
                     !TryParseFloat(tokens[1], out float y) ||
                     !TryParseFloat(tokens[2], out float z))
                 {
-                    return Syntax(lineNumber, "vn 指令包含无效数值（不允许 NaN、Infinity 或非数字）。");
+                    return Syntax(lineNumber, "vn 指令包含无效数值（不允许 NaN、Infinity 或非数字）。", "invalid_float");
                 }
 
                 if (tokens.Length > 3)
@@ -648,12 +678,13 @@ namespace AssetRepairTool.Model
                     string error;
                     if (!TryParseCorner(token, out int rawPosition, out int? rawTexCoord, out int? rawNormal, out error))
                     {
-                        return Syntax(lineNumber, error);
+                        string cornerCode = error != null && error.Contains("不是有效整数") ? "invalid_index" : "invalid_face";
+                        return Syntax(lineNumber, error, cornerCode);
                     }
 
                     if (!TryResolveIndex(rawPosition, _positions.Count, "顶点", lineNumber, out int positionIndex, out error))
                     {
-                        return Syntax(lineNumber, error);
+                        return Syntax(lineNumber, error, "invalid_index");
                     }
 
                     positionIndices[i] = positionIndex;
@@ -662,7 +693,7 @@ namespace AssetRepairTool.Model
                     {
                         if (!TryResolveIndex(rawTexCoord.Value, _texCoords.Count, "纹理坐标", lineNumber, out int texCoordIndex, out error))
                         {
-                            return Syntax(lineNumber, error);
+                            return Syntax(lineNumber, error, "invalid_index");
                         }
 
                         texCoordIndices[i] = texCoordIndex;
@@ -677,7 +708,7 @@ namespace AssetRepairTool.Model
                     {
                         if (!TryResolveIndex(rawNormal.Value, _normals.Count, "法线", lineNumber, out int normalIndex, out error))
                         {
-                            return Syntax(lineNumber, error);
+                            return Syntax(lineNumber, error, "invalid_index");
                         }
 
                         normalIndices[i] = normalIndex;
@@ -879,14 +910,14 @@ namespace AssetRepairTool.Model
                 }
             }
 
-            private static LineError Syntax(long lineNumber, string detail)
+            private static LineError Syntax(long lineNumber, string detail, string issueCode = "invalid_format")
             {
-                return new LineError(ModelErrorCode.InvalidFormat, $"第 {lineNumber} 行：{detail}");
+                return new LineError(ModelErrorCode.InvalidFormat, $"第 {lineNumber} 行：{detail}", issueCode, $"line {lineNumber}");
             }
 
             private static LineError Limit(long lineNumber, string detail)
             {
-                return new LineError(ModelErrorCode.LimitExceeded, $"第 {lineNumber} 行：{detail}");
+                return new LineError(ModelErrorCode.LimitExceeded, $"第 {lineNumber} 行：{detail}", "limit_exceeded", $"line {lineNumber}");
             }
         }
 

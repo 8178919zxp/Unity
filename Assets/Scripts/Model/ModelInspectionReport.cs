@@ -167,13 +167,17 @@ namespace AssetRepairTool.Model
         /// <summary>
         /// 创建“未能执行检测”的报告（无对应编解码器、未声明 Inspect 能力、路径非法或检测异常）。
         /// 报告始终包含一条 Error 级别问题，IsClean 为 false。
+        /// issueCode 为空时按既有规则回退为 inspection_not_supported / inspection_unavailable；
+        /// 编解码器可传入更具体的问题代码（如 invalid_index）与位置（如 line 4）。
         /// </summary>
         public static ModelInspectionReport Unsupported(
             string formatId,
             string filePath,
             ModelCapabilities capabilities,
             string message,
-            ModelErrorCode errorCode = ModelErrorCode.UnsupportedCapability)
+            ModelErrorCode errorCode = ModelErrorCode.UnsupportedCapability,
+            string issueCode = null,
+            string location = "")
         {
             if (string.IsNullOrWhiteSpace(message))
             {
@@ -183,10 +187,12 @@ namespace AssetRepairTool.Model
             ModelErrorCode resolvedCode = errorCode == ModelErrorCode.None
                 ? ModelErrorCode.UnsupportedCapability
                 : errorCode;
-            string issueCode = resolvedCode == ModelErrorCode.UnsupportedCapability
-                ? "inspection_not_supported"
-                : "inspection_unavailable";
-            var issue = new ModelInspectionIssue(ModelIssueSeverity.Error, issueCode, message);
+            string resolvedIssueCode = !string.IsNullOrWhiteSpace(issueCode)
+                ? issueCode.Trim()
+                : (resolvedCode == ModelErrorCode.UnsupportedCapability
+                    ? "inspection_not_supported"
+                    : "inspection_unavailable");
+            var issue = new ModelInspectionIssue(ModelIssueSeverity.Error, resolvedIssueCode, message, location ?? string.Empty);
             return new ModelInspectionReport(
                 formatId ?? string.Empty,
                 filePath,

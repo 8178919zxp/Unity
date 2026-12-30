@@ -87,6 +87,7 @@ namespace AssetRepairTool.EditorTools
                 TestModelDomain();
                 TestObjModelCodec();
                 TestObjModelCodecWrite();
+                TestObjSemanticInspect();
 
                 Check(changedModules.Contains(ModuleType.Model3D), "Model3D 列表变更事件应被触发");
                 Check(changedModules.Contains(ModuleType.Audio), "Audio 列表变更事件应被触发");
@@ -2384,6 +2385,279 @@ namespace AssetRepairTool.EditorTools
             }
 
             return true;
+        }
+
+        // ------------------------------------------------------------------ 第四阶段 S2 第三步：OBJ 只读语义检测
+        private static void TestObjSemanticInspect()
+        {
+            var codec = new ObjModelCodec();
+            var registry = new ModelCodecRegistry();
+            registry.Register(codec);
+
+            // ---------- 干净完整模型：0 错误 0 警告，仅 mtl_not_parsed Info ----------
+            string cleanPath = ObjInspectFixture("inspect_clean.obj");
+            ModelInspectionReport clean = registry.Inspect(cleanPath);
+            Check(clean.InspectionSupported && clean.ErrorCode == ModelErrorCode.None &&
+                  clean.ErrorCount == 0 && clean.WarningCount == 0 && clean.InfoCount == 1 &&
+                  clean.Issues.Count == 1 && clean.IsClean && ContainsIssueCode(clean, "mtl_not_parsed"),
+                "S2-I: 干净完整 OBJ 的 Inspect 应为 0 错误 0 警告、仅 1 条 mtl_not_parsed Info 且 IsClean");
+            ModelReadResult cleanRead = codec.Read(cleanPath);
+            Check(cleanRead.Success && cleanRead.Report != null && cleanRead.Report.Issues.Count == 1 &&
+                  cleanRead.Report.WarningCount == 0 && cleanRead.Report.IsClean,
+                "S2-I: Read 的解析阶段报告应保持原有契约（仅解析警告/Info），不混入语义检测问题");
+
+            // ---------- 缺失法线/纹理坐标：模型级 Warning，不是 Error ----------
+            string missingPath = ObjInspectFixture("inspect_missing_attributes.obj");
+            ModelInspectionReport missing = codec.Inspect(missingPath);
+            Check(missing.InspectionSupported && missing.ErrorCount == 0 && missing.WarningCount == 2 &&
+                  missing.InfoCount == 0 && !missing.IsClean &&
+                  HasIssue(missing, "missing_normals", ModelIssueSeverity.Warning, "网格 #0") &&
+                  HasIssue(missing, "missing_texcoords", ModelIssueSeverity.Warning, "网格 #0") &&
+                  missing.Summary.Contains("警告 2"),
+                "S2-I: 整体缺少 vn/vt 应各报 1 条 Warning（缺失属性不得视为 Error 或未解析）");
+            ModelReadResult missingRead = codec.Read(missingPath);
+            Check(missingRead.Success && missingRead.Report != null && missingRead.Report.WarningCount == 0,
+                "S2-I: 缺失属性由 Inspect 语义检测报告，Read 解析报告保持 0 警告");
+
+            // ---------- 退化面：重复顶点索引 + 共线零面积 ----------
+            ModelInspectionReport degenerate = codec.Inspect(ObjInspectFixture("inspect_degenerate_faces.obj"));
+            Check(degenerate.InspectionSupported && degenerate.ErrorCount == 0 && degenerate.WarningCount == 2 &&
+                  CountIssuesWithCode(degenerate, "degenerate_face") == 1 &&
+                  CountIssuesWithCode(degenerate, "zero_area_face") == 1 &&
+                  HasIssue(degenerate, "degenerate_face", ModelIssueSeverity.Warning, "面 #0") &&
+                  HasIssue(degenerate, "zero_area_face", ModelIssueSeverity.Warning, "面 #1"),
+                "S2-I: 重复索引面应报 degenerate_face（面 #0），共线零面积面应报 zero_area_face（面 #1）");
+
+            // ---------- 重复顶点坐标 ----------
+            ModelInspectionReport dupVertex = codec.Inspect(ObjInspectFixture("inspect_duplicate_vertex.obj"));
+            Check(dupVertex.InspectionSupported && dupVertex.ErrorCount == 0 && dupVertex.WarningCount == 1 &&
+                  HasIssue(dupVertex, "duplicate_vertex", ModelIssueSeverity.Warning, "顶点 #3") &&
+                  IssueMessageContains(dupVertex, "duplicate_vertex", "顶点 #0"),
+                "S2-I: 重复顶点坐标应报 1 条 duplicate_vertex Warning 并指向首次出现的顶点 #0（0 基下标）");
+
+            // ---------- 零长度法线 ----------
+            ModelInspectionReport zeroNormal = codec.Inspect(ObjInspectFixture("inspect_zero_normal.obj"));
+            Check(zeroNormal.InspectionSupported && zeroNormal.ErrorCount == 0 && zeroNormal.WarningCount == 1 &&
+                  HasIssue(zeroNormal, "zero_normal", ModelIssueSeverity.Warning, "法线 #0"),
+                "S2-I: 零长度法线应报 zero_normal Warning");
+
+            // ---------- 异常有限浮点（超大坐标） ----------
+            ModelInspectionReport extreme = codec.Inspect(ObjInspectFixture("inspect_extreme_coordinate.obj"));
+            Check(extreme.InspectionSupported && extreme.ErrorCount == 0 && extreme.WarningCount == 1 &&
+                  HasIssue(extreme, "extreme_coordinate", ModelIssueSeverity.Warning, "顶点 #0") &&
+                  IssueMessageContains(extreme, "extreme_coordinate", "1e15"),
+                "S2-I: 坐标绝对值超过 1e15 的有限顶点应报 extreme_coordinate Warning");
+
+            // ---------- 未使用顶点/UV/法线/材质 ----------
+            ModelInspectionReport unused = codec.Inspect(ObjInspectFixture("inspect_unused_data.obj"));
+            Check(unused.InspectionSupported && unused.ErrorCount == 0 && unused.WarningCount == 0 &&
+                  unused.InfoCount == 5 && unused.IsClean &&
+                  HasIssue(unused, "unused_vertex", ModelIssueSeverity.Info, "顶点 #3") &&
+                  HasIssue(unused, "unused_texcoord", ModelIssueSeverity.Info, "纹理坐标 #3") &&
+                  HasIssue(unused, "unused_normal", ModelIssueSeverity.Info, "法线 #1") &&
+                  HasIssue(unused, "unused_material", ModelIssueSeverity.Info, "材质 #0「unused_mat」") &&
+                  ContainsIssueCode(unused, "mtl_not_parsed"),
+                "S2-I: 未使用顶点/UV/法线/材质应各报 1 条 Info；仅有 Info 时 IsClean 仍为 true");
+
+            // ---------- 材质一致性 ----------
+            ModelInspectionReport noMtllib = codec.Inspect(ObjInspectFixture("inspect_material_no_mtllib.obj"));
+            Check(noMtllib.InspectionSupported && noMtllib.ErrorCount == 0 && noMtllib.WarningCount == 0 &&
+                  noMtllib.InfoCount == 1 && noMtllib.IsClean &&
+                  HasIssue(noMtllib, "materials_without_mtllib", ModelIssueSeverity.Info, "材质 #0「mat_a」"),
+                "S2-I: 使用 usemtl 但未声明 mtllib 应报 materials_without_mtllib Info");
+
+            ModelInspectionReport faceMix = codec.Inspect(ObjInspectFixture("inspect_material_face_mix.obj"));
+            Check(faceMix.InspectionSupported && faceMix.ErrorCount == 0 && faceMix.WarningCount == 0 &&
+                  faceMix.InfoCount == 2 && faceMix.IsClean &&
+                  CountIssuesWithCode(faceMix, "face_without_material") == 1 &&
+                  HasIssue(faceMix, "face_without_material", ModelIssueSeverity.Info, "面 #0") &&
+                  ContainsIssueCode(faceMix, "mtl_not_parsed") &&
+                  !ContainsIssueCode(faceMix, "unused_material"),
+                "S2-I: usemtl 之前的面应报 face_without_material Info，且已用材质不应误报 unused_material");
+
+            ModelInspectionReport mtllibUnused = codec.Inspect(ObjInspectFixture("inspect_mtllib_unused.obj"));
+            Check(mtllibUnused.InspectionSupported && mtllibUnused.ErrorCount == 0 && mtllibUnused.WarningCount == 0 &&
+                  mtllibUnused.InfoCount == 2 && mtllibUnused.IsClean &&
+                  HasIssue(mtllibUnused, "mtllib_without_materials", ModelIssueSeverity.Info, "材质库引用「unused_lib.mtl」") &&
+                  ContainsIssueCode(mtllibUnused, "mtl_not_parsed"),
+                "S2-I: 声明 mtllib 但未使用任何材质应报 mtllib_without_materials Info");
+
+            // ---------- 对象/分组一致性 ----------
+            ModelInspectionReport nodes = codec.Inspect(ObjInspectFixture("inspect_nodes.obj"));
+            Check(nodes.InspectionSupported && nodes.ErrorCount == 0 && nodes.WarningCount == 0 &&
+                  nodes.InfoCount == 2 && nodes.IsClean &&
+                  CountIssuesWithCode(nodes, "empty_node") == 1 &&
+                  HasIssue(nodes, "empty_node", ModelIssueSeverity.Info, "节点 #2「Empty」") &&
+                  CountIssuesWithCode(nodes, "duplicate_node_name") == 1 &&
+                  HasIssue(nodes, "duplicate_node_name", ModelIssueSeverity.Info, "节点 #4「Dup」"),
+                "S2-I: 空节点（含子节点判定）与同级重名节点应各报 1 条 Info，父对象不因分组持有面而误报");
+
+            ModelInspectionReport orphanNode = codec.Inspect(ObjInspectFixture("inspect_face_without_node.obj"));
+            Check(orphanNode.InspectionSupported && orphanNode.ErrorCount == 0 && orphanNode.WarningCount == 0 &&
+                  orphanNode.InfoCount == 1 && orphanNode.IsClean &&
+                  HasIssue(orphanNode, "face_without_node", ModelIssueSeverity.Info, "面 #0"),
+                "S2-I: 已声明对象/分组后仍存在未归属节点的面应报 face_without_node Info");
+
+            // ---------- 无面数据 ----------
+            ModelInspectionReport noFaces = codec.Inspect(ObjInspectFixture("inspect_no_faces.obj"));
+            Check(noFaces.InspectionSupported && noFaces.ErrorCount == 0 && noFaces.WarningCount == 1 &&
+                  noFaces.InfoCount == 0 &&
+                  HasIssue(noFaces, "no_faces", ModelIssueSeverity.Warning, "网格 #0") &&
+                  !ContainsIssueCode(noFaces, "unused_vertex") &&
+                  !ContainsIssueCode(noFaces, "missing_normals"),
+                "S2-I: 只有顶点没有面应报 no_faces Warning，且不重复刷 unused/missing 问题");
+
+            // ---------- 非法索引 / 异常浮点 / 畸形文件：致命解析错误带具体问题代码与行号 ----------
+            ModelInspectionReport badIndex = codec.Inspect(ObjFixture("obj_invalid_index_out_of_range.obj"));
+            Check(!badIndex.InspectionSupported && badIndex.ErrorCode == ModelErrorCode.InvalidFormat &&
+                  badIndex.ErrorCount == 1 && HasIssue(badIndex, "invalid_index", ModelIssueSeverity.Error, "line 4") &&
+                  IssueMessageContains(badIndex, "invalid_index", "越界"),
+                "S2-I: 越界顶点索引的 Inspect 应返回 Error(invalid_index) 并定位 line 4");
+
+            ModelInspectionReport zeroIndex = codec.Inspect(ObjFixture("obj_invalid_index_zero.obj"));
+            Check(HasIssue(zeroIndex, "invalid_index", ModelIssueSeverity.Error, "line 4") &&
+                  IssueMessageContains(zeroIndex, "invalid_index", "索引 0 无效"),
+                "S2-I: 索引 0 应返回 Error(invalid_index) 并定位 line 4");
+
+            ModelInspectionReport negativeIndex = codec.Inspect(ObjFixture("obj_invalid_negative_index.obj"));
+            Check(HasIssue(negativeIndex, "invalid_index", ModelIssueSeverity.Error, "line 3") &&
+                  IssueMessageContains(negativeIndex, "invalid_index", "越界"),
+                "S2-I: 负索引越界应返回 Error(invalid_index) 并定位 line 3");
+
+            ModelInspectionReport missingUvTarget = codec.Inspect(ObjFixture("obj_invalid_missing_uv_target.obj"));
+            Check(HasIssue(missingUvTarget, "invalid_index", ModelIssueSeverity.Error, "line 4") &&
+                  IssueMessageContains(missingUvTarget, "invalid_index", "纹理坐标索引"),
+                "S2-I: 引用未定义的纹理坐标应返回 Error(invalid_index) 并指出纹理坐标索引");
+
+            ModelInspectionReport badNan = codec.Inspect(ObjFixture("obj_invalid_nan.obj"));
+            Check(HasIssue(badNan, "invalid_float", ModelIssueSeverity.Error, "line 1") &&
+                  IssueMessageContains(badNan, "invalid_float", "NaN"),
+                "S2-I: NaN 顶点应返回 Error(invalid_float) 并定位 line 1");
+
+            ModelInspectionReport badInf = codec.Inspect(ObjFixture("obj_invalid_infinity.obj"));
+            Check(HasIssue(badInf, "invalid_float", ModelIssueSeverity.Error, "line 1") &&
+                  IssueMessageContains(badInf, "invalid_float", "Infinity"),
+                "S2-I: 溢出为 Infinity 的数值应返回 Error(invalid_float)");
+
+            ModelInspectionReport badNumber = codec.Inspect(ObjFixture("obj_invalid_number_format.obj"));
+            Check(HasIssue(badNumber, "invalid_float", ModelIssueSeverity.Error, "line 1"),
+                "S2-I: 非数字文本应返回 Error(invalid_float)");
+
+            ModelInspectionReport truncated = codec.Inspect(ObjFixture("obj_truncated_face.obj"));
+            Check(HasIssue(truncated, "invalid_face", ModelIssueSeverity.Error, "line 8") &&
+                  IssueMessageContains(truncated, "invalid_face", "格式非法"),
+                "S2-I: 截断的面角点应返回 Error(invalid_face) 并定位 line 8");
+
+            ModelInspectionReport tooFew = codec.Inspect(ObjFixture("obj_invalid_face_too_few.obj"));
+            Check(HasIssue(tooFew, "invalid_format", ModelIssueSeverity.Error, "line 3") &&
+                  IssueMessageContains(tooFew, "invalid_format", "至少需要 3 个顶点"),
+                "S2-I: 少于 3 个角点的面应返回 Error(invalid_format) 并定位 line 3");
+
+            ModelInspectionReport missingComponent = codec.Inspect(ObjFixture("obj_invalid_missing_component.obj"));
+            Check(HasIssue(missingComponent, "invalid_format", ModelIssueSeverity.Error, "line 1") &&
+                  IssueMessageContains(missingComponent, "invalid_format", "至少需要 3 个数值"),
+                "S2-I: 缺少分量的 v 指令应返回 Error(invalid_format) 并定位 line 1");
+
+            ModelInspectionReport emptyFile = codec.Inspect(ObjFixture("obj_empty.obj"));
+            Check(!emptyFile.InspectionSupported && emptyFile.ErrorCode == ModelErrorCode.InvalidData &&
+                  HasIssue(emptyFile, "empty_file", ModelIssueSeverity.Error, ""),
+                "S2-I: 空文件（0 字节）的 Inspect 应返回 Error(empty_file)");
+
+            ModelInspectionReport missingFile = codec.Inspect(ObjFixture("obj_not_exist.obj"));
+            Check(!missingFile.InspectionSupported && missingFile.ErrorCode == ModelErrorCode.FileNotFound &&
+                  HasIssue(missingFile, "file_not_found", ModelIssueSeverity.Error, ""),
+                "S2-I: 不存在文件的 Inspect 应返回 Error(file_not_found)");
+
+            ModelInspectionReport blankPath = codec.Inspect(" ");
+            Check(!blankPath.InspectionSupported && blankPath.ErrorCode == ModelErrorCode.InvalidPath &&
+                  HasIssue(blankPath, "invalid_path", ModelIssueSeverity.Error, ""),
+                "S2-I: 空白路径的 Inspect 应返回 Error(invalid_path)");
+
+            // ---------- 报告条数上限：同类问题超过 100 时合并为 issue_limit_reached ----------
+            string tempDir = Path.Combine(Path.GetTempPath(), "asset-repair-obj-inspect-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                string capPath = Path.Combine(tempDir, "many_unused.obj");
+                var builder = new StringBuilder();
+                builder.AppendLine("v 0 0 0");
+                builder.AppendLine("v 1 0 0");
+                builder.AppendLine("v 0 1 0");
+                for (int i = 0; i < 105; i++)
+                {
+                    builder.Append("v ").Append(10 + i).Append(" 2 3\n");
+                }
+
+                builder.AppendLine("vt 0 0");
+                builder.AppendLine("vn 0 0 1");
+                builder.AppendLine("f 1/1/1 2/1/1 3/1/1");
+                File.WriteAllText(capPath, builder.ToString(), new UTF8Encoding(false));
+
+                ModelInspectionReport capped = codec.Inspect(capPath);
+                int unusedCount = CountIssuesWithCode(capped, "unused_vertex");
+                int overflowCount = CountIssuesWithCode(capped, "issue_limit_reached");
+                Check(capped.InspectionSupported && capped.ErrorCount == 0 && capped.WarningCount == 0 &&
+                      unusedCount == 100 && overflowCount == 1 &&
+                      HasIssue(capped, "issue_limit_reached", ModelIssueSeverity.Info, "顶点 #103") &&
+                      IssueMessageContains(capped, "issue_limit_reached", "共 105 个") &&
+                      IssueMessageContains(capped, "issue_limit_reached", "另有 5 个"),
+                    $"S2-I: 同类问题超过 100 条时应限制为 100 条并追加 issue_limit_reached（实际 unused={unusedCount}, overflow={overflowCount}）");
+            }
+            finally
+            {
+                try
+                {
+                    Directory.Delete(tempDir, true);
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning("[ReaderSelfTest] S2 检测临时目录清理失败：" + ex.Message);
+                }
+            }
+        }
+
+        private static bool HasIssue(ModelInspectionReport report, string code, ModelIssueSeverity severity, string location)
+        {
+            if (report == null)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < report.Issues.Count; i++)
+            {
+                ModelInspectionIssue issue = report.Issues[i];
+                if (issue.Code == code && issue.Severity == severity &&
+                    (location == null || issue.Location == location))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool IssueMessageContains(ModelInspectionReport report, string code, string part)
+        {
+            if (report == null)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < report.Issues.Count; i++)
+            {
+                ModelInspectionIssue issue = report.Issues[i];
+                if (issue.Code == code && issue.Message.Contains(part))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static string ObjInspectFixture(string fileName)
+        {
+            return Path.Combine(_dir, "obj-inspect", fileName);
         }
 
         private static void ExpectObjReadFailure(ObjModelCodec codec, string fixtureName, ModelErrorCode expectedCode, params string[] messageParts)
