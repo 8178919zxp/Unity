@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using AssetRepairTool.AssetData;
 using AssetRepairTool.Core;
@@ -93,6 +94,8 @@ namespace AssetRepairTool.EditorTools
                 TestModelInspectionPresenter();
                 TestObjRepairRules();
                 TestObjRepairRuleEdgeCases();
+                TestModelRepairRuleRegistry();
+                TestModelRepairService();
 
                 Check(changedModules.Contains(ModuleType.Model3D), "Model3D 列表变更事件应被触发");
                 Check(changedModules.Contains(ModuleType.Audio), "Audio 列表变更事件应被触发");
@@ -4338,6 +4341,953 @@ namespace AssetRepairTool.EditorTools
         private static string FormatRepairFloat(float value)
         {
             return value.ToString("G9", CultureInfo.InvariantCulture);
+        }
+
+        private static void TestModelRepairRuleRegistry()
+        {
+            ModelRepairRuleRegistry defaultRegistry = ModelRepairRuleRegistry.CreateDefault();
+            bool foundObj = defaultRegistry.TryGetRules("obj", out IReadOnlyList<IModelRepairRule> objRules);
+            Check(defaultRegistry.FormatCount == 1 && foundObj &&
+                  defaultRegistry.TryGetRules("OBJ", out _) && defaultRegistry.TryGetRules(".obj", out _) &&
+                  !defaultRegistry.TryGetRules("fbx", out _) && !defaultRegistry.TryGetRules("", out _),
+                "S3-S: 默认规则注册表应仅注册 obj 格式（格式 ID 忽略大小写/允许带点，未知或空格式返回 false）");
+            Check(foundObj && objRules != null && objRules.Count == 3 &&
+                  objRules[0].RuleId == UnusedVertexRepairRule.RuleIdValue &&
+                  objRules[1].RuleId == UnusedTexCoordRepairRule.RuleIdValue &&
+                  objRules[2].RuleId == UnusedNormalRepairRule.RuleIdValue,
+                "S3-S: 默认 OBJ 修复规则顺序应固定为 顶点→UV→法线");
+
+            var custom = new ModelRepairRuleRegistry();
+            custom.Register("custom", new IModelRepairRule[] { new StubModelRepairRule("r1", "规则1", new[] { "code1" }) });
+            Check(custom.FormatCount == 1 &&
+                  Throws<InvalidOperationException>(() => custom.Register("CUSTOM", new IModelRepairRule[] { new StubModelRepairRule("r2", "规则2", new[] { "code2" }) })) &&
+                  custom.FormatCount == 1 && custom.TryGetRules("custom", out IReadOnlyList<IModelRepairRule> customRules) && customRules.Count == 1,
+                "S3-S: 重复注册同一格式应抛出 InvalidOperationException 且不破坏已有注册");
+            Check(Throws<ArgumentException>(() => custom.Register("", new IModelRepairRule[] { new StubModelRepairRule("r2", "规则2", new[] { "code2" }) })) &&
+                  Throws<ArgumentException>(() => custom.Register("bad format", new IModelRepairRule[] { new StubModelRepairRule("r2", "规则2", new[] { "code2" }) })),
+                "S3-S: 空或非法格式 ID 注册应抛出 ArgumentException");
+            Check(Throws<ArgumentNullException>(() => custom.Register("f2", null)) &&
+                  Throws<ArgumentException>(() => custom.Register("f2", new IModelRepairRule[0])) &&
+                  Throws<ArgumentException>(() => custom.Register("f2", new IModelRepairRule[] { null })),
+                "S3-S: null/空规则列表或列表包含 null 规则应被拒绝");
+            Check(Throws<ArgumentException>(() => custom.Register("f2", new IModelRepairRule[] { new StubModelRepairRule(" ", "空ID", new[] { "c" }) })) &&
+                  Throws<ArgumentException>(() => custom.Register("f2", new IModelRepairRule[] { new StubModelRepairRule("dup", "A", new[] { "c" }), new StubModelRepairRule("DUP", "B", new[] { "c" }) })) &&
+                  Throws<ArgumentException>(() => custom.Register("f2", new IModelRepairRule[] { new StubModelRepairRule("r", "无代码", new string[0]) })) &&
+                  Throws<ArgumentException>(() => custom.Register("f2", new IModelRepairRule[] { new StubModelRepairRule("r", "空代码", new[] { " " }) })) &&
+                  !custom.TryGetRules("f2", out _),
+                "S3-S: 规则 ID 为空/重复、目标问题代码为空时注册失败且不留下半注册格式");
+        }
+
+        private static void TestModelRepairService()
+        {
+            DateTime fixedTime = new DateTime(2026, 12, 30, 13, 0, 0);
+
+            // ================= 真实写入器：完整成功闭环（all_three 夹具） =================
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_all_three_polygons.obj");
+                string sourceMtlPath = Path.Combine(env.SourceDir, "repair_all.mtl");
+                File.WriteAllText(sourceMtlPath, "newmtl original\nKd 1 0 0\n", new UTF8Encoding(false));
+                AssetItem item = env.Import(sourcePath);
+                string sourceHash = ComputeRepairTestSha256(sourcePath);
+                string sourceMtlHash = ComputeRepairTestSha256(sourceMtlPath);
+                string outputPath = env.OutputPath("repaired.obj");
+                int logStart = env.Logging.Entries.Count;
+
+                ModelRepairPreview preview = env.Service.BuildPreview(item, outputPath);
+                Check(preview.CanExecute && preview.Status == ModelRepairStatus.Ready && preview.BlockingReason == string.Empty &&
+                      preview.AssetId == item.Id && preview.FileName == item.FileName && preview.SourcePath == item.FullPath &&
+                      preview.OutputPath == Path.GetFullPath(outputPath) &&
+                      ReferenceEquals(preview.Snapshot, item.FileSnapshot) && preview.HasChanges &&
+                      preview.BeforeReport != null && preview.BeforeErrorCount == 0 && preview.BeforeWarningCount == 0 &&
+                      preview.PlannedRules.Count == 3 &&
+                      preview.PlannedRules[0].RuleId == "remove_unused_vertices" && preview.PlannedRules[0].RemovedCount == 2 &&
+                      preview.PlannedRules[1].RuleId == "remove_unused_texcoords" && preview.PlannedRules[1].RemovedCount == 3 &&
+                      preview.PlannedRules[2].RuleId == "remove_unused_normals" && preview.PlannedRules[2].RemovedCount == 1 &&
+                      preview.TotalRemovedCount == 6 && preview.Warnings.Count > 0 &&
+                      ContainsIssueCode(preview.BeforeReport, "unused_vertex") &&
+                      ContainsIssueCode(preview.BeforeReport, "unused_texcoord") &&
+                      ContainsIssueCode(preview.BeforeReport, "unused_normal"),
+                    "S3-S: 预览应绑定素材 ID/快照，并准确给出源/输出路径、修复前报告、三条规则与精确删除数量（2/3/1）");
+                Check(!File.Exists(outputPath) && !File.Exists(Path.ChangeExtension(outputPath, ".mtl")) &&
+                      env.Logging.Entries.Count == logStart &&
+                      ComputeRepairTestSha256(sourcePath) == sourceHash &&
+                      ComputeRepairTestSha256(sourceMtlPath) == sourceMtlHash,
+                    "S3-S: 预览不得写出任何文件、不得写操作日志、不得修改源文件或源 MTL");
+
+                ModelRepairResult result = env.Service.Execute(item, outputPath, null, fixedTime);
+                Check(result.Success && result.Status == ModelRepairStatus.Success && result.Verified &&
+                      result.FailureReason == string.Empty && result.RepairedAt == fixedTime &&
+                      result.AssetId == item.Id && result.FileName == item.FileName && result.SourcePath == item.FullPath &&
+                      ReferenceEquals(result.Snapshot, item.FileSnapshot) && result.OutputPath == Path.GetFullPath(outputPath) &&
+                      result.Rules.Count == 3 && result.TotalRemovedCount == 6 &&
+                      result.BeforeReport != null && result.AfterReport != null &&
+                      result.BeforeErrorCount == 0 && result.AfterErrorCount == 0 && result.AfterWarningCount == 0 &&
+                      result.BeforeInfoCount == 7 && result.AfterInfoCount == 1 &&
+                      result.SourceHashVerified && result.SourceUnchanged &&
+                      !result.CleanupAttempted && result.CleanupSucceeded && result.Summary.Contains("修复成功"),
+                    "S3-S: 执行修复应写入新文件并通过重新读取/检测/数据一致性校验，结果记录完整");
+                string mtlOutputPath = Path.ChangeExtension(outputPath, ".mtl");
+                Check(File.Exists(outputPath) && File.Exists(mtlOutputPath) &&
+                      result.MaterialLibraryOutputPath == mtlOutputPath &&
+                      File.ReadAllText(mtlOutputPath).Contains("newmtl mat_a") &&
+                      File.ReadAllText(mtlOutputPath).Contains("newmtl mat_b"),
+                    "S3-S: 修复成功应生成输出 OBJ 与配套 MTL（保留材质名称）");
+                Check(ComputeRepairTestSha256(sourcePath) == sourceHash &&
+                      ComputeRepairTestSha256(sourceMtlPath) == sourceMtlHash,
+                    "S3-S: 修复成功后源 OBJ 与源 MTL 的 SHA-256 必须完全不变");
+                Check(HasLog(env.Logging, logStart, LogResult.Success, "修复模型") &&
+                      HasLog(env.Logging, logStart, LogResult.Success, "repaired.obj") &&
+                      HasLog(env.Logging, logStart, LogResult.Success, "删除未使用顶点 2 个") &&
+                      HasLog(env.Logging, logStart, LogResult.Success, "源文件未修改"),
+                    "S3-S: 修复成功日志应包含输出路径、各规则删除数量与源文件未修改结论");
+
+                ModelReadResult outRead = new ObjModelCodec().Read(outputPath);
+                ModelInspectionReport outReport = new ObjModelCodec().Inspect(outputPath);
+                Check(outRead.Success && outRead.Document != null && outRead.Document.Meshes.Count == 1 &&
+                      outRead.Document.Meshes[0].Positions.Count == 6 &&
+                      outRead.Document.Meshes[0].TexCoords.Count == 3 &&
+                      outRead.Document.Meshes[0].Normals.Count == 2 &&
+                      outRead.Document.Meshes[0].Faces.Count == 6 &&
+                      !ContainsIssueCode(outReport, "unused_vertex") &&
+                      !ContainsIssueCode(outReport, "unused_texcoord") &&
+                      !ContainsIssueCode(outReport, "unused_normal") &&
+                      outReport.ErrorCount == 0 && outReport.WarningCount == 0,
+                    "S3-S: 输出文件重新读取/检测应得到预期数据规模，目标未使用问题全部消除且无错误/警告");
+                string[] outputFiles = Directory.GetFiles(env.OutputDir);
+                bool noTempOrBackup = outputFiles.Length == 2;
+                for (int i = 0; i < outputFiles.Length; i++)
+                {
+                    string fileName = Path.GetFileName(outputFiles[i]);
+                    if (fileName.Contains(".tmp") || fileName.Contains(".bak-"))
+                    {
+                        noTempOrBackup = false;
+                    }
+                }
+
+                Check(noTempOrBackup, "S3-S: 输出目录应只保留最终 OBJ 与 MTL，不残留临时/备份文件");
+
+                // 同源重复执行到另一独立输出目录：确定性输出
+                string outBDir = Path.Combine(env.OutputDir, "outB");
+                Directory.CreateDirectory(outBDir);
+                string outputB = Path.Combine(outBDir, "repaired.obj");
+                ModelRepairResult resultB = env.Service.Execute(item, outputB);
+                Check(resultB.Success && resultB.Verified &&
+                      ComputeRepairTestSha256(outputPath) == ComputeRepairTestSha256(outputB) &&
+                      ComputeRepairTestSha256(mtlOutputPath) == ComputeRepairTestSha256(Path.ChangeExtension(outputB, ".mtl")) &&
+                      ComputeRepairTestSha256(sourcePath) == sourceHash &&
+                      ComputeRepairTestSha256(sourceMtlPath) == sourceMtlHash,
+                    "S3-S: 同一源文件重复执行相同修复到独立路径应得到一致的确定性输出，源文件始终不变");
+
+                // 已修复文件重新导入：无变化，不生成新文件
+                AssetItem repairedItem = env.Import(outputPath);
+                string againDir = Path.Combine(env.Root, "again_out");
+                Directory.CreateDirectory(againDir);
+                string againOutput = Path.Combine(againDir, "again.obj");
+                ModelRepairPreview againPreview = env.Service.BuildPreview(repairedItem, againOutput);
+                Check(!againPreview.CanExecute && againPreview.Status == ModelRepairStatus.NoChanges &&
+                      againPreview.BlockingReason.Contains("未发现可自动修复") && !againPreview.HasChanges &&
+                      againPreview.PlannedRules.Count == 0 && againPreview.TotalRemovedCount == 0 &&
+                      againPreview.BeforeReport != null &&
+                      !ContainsIssueCode(againPreview.BeforeReport, "unused_vertex"),
+                    "S3-S: 对已无未使用数据的模型预览应明确提示无可修复问题且不可执行");
+                int logBeforeAgain = env.Logging.Entries.Count;
+                ModelRepairResult againResult = env.Service.Execute(repairedItem, againOutput);
+                Check(!againResult.Success && againResult.Status == ModelRepairStatus.NoChanges &&
+                      !againResult.Verified && againResult.FailureReason.Contains("未发现可自动修复") &&
+                      !File.Exists(againOutput) &&
+                      HasLog(env.Logging, logBeforeAgain, LogResult.Warning, "未发现可自动修复"),
+                    "S3-S: 没有可修复问题时执行应返回 NoChanges、不生成文件并写提示日志");
+            }
+
+            // ================= 选择单条规则：未选择规则的问题不得误判为失败 =================
+            using (var env = new RepairTestEnv())
+            {
+                AssetItem item = env.Import(env.CopySourceFixture("repair_all_three_polygons.obj", "subset.obj"));
+                string sourceHash = ComputeRepairTestSha256(item.FullPath);
+                string outputPath = env.OutputPath("vertex_only.obj");
+                ModelRepairPreview subsetPreview = env.Service.BuildPreview(item, outputPath, new[] { "remove_unused_vertices" });
+                Check(subsetPreview.CanExecute && subsetPreview.PlannedRules.Count == 1 &&
+                      subsetPreview.PlannedRules[0].RuleId == "remove_unused_vertices" &&
+                      subsetPreview.PlannedRules[0].RemovedCount == 2 && subsetPreview.TotalRemovedCount == 2,
+                    "S3-S: 仅选择顶点规则时预览应只统计所选规则（删除 2 个）");
+                ModelRepairResult subsetResult = env.Service.Execute(item, outputPath, new[] { "remove_unused_vertices" });
+                Check(subsetResult.Success && subsetResult.Verified && subsetResult.Rules.Count == 1 &&
+                      subsetResult.TotalRemovedCount == 2 &&
+                      !ContainsIssueCode(subsetResult.AfterReport, "unused_vertex") &&
+                      CountIssuesWithCode(subsetResult.AfterReport, "unused_texcoord") == 3 &&
+                      CountIssuesWithCode(subsetResult.AfterReport, "unused_normal") == 1 &&
+                      ComputeRepairTestSha256(item.FullPath) == sourceHash,
+                    "S3-S: 仅修复顶点时未选择的 UV/法线未使用问题应保留且不得被误判为修复失败（Verified=true）");
+
+                string badOutput = env.OutputPath("bad_rule.obj");
+                ModelRepairPreview unknownPreview = env.Service.BuildPreview(item, badOutput, new[] { "not_a_rule" });
+                Check(!unknownPreview.CanExecute && unknownPreview.Status == ModelRepairStatus.InvalidRequest &&
+                      unknownPreview.BlockingReason.Contains("未知的修复规则"),
+                    "S3-S: 选择未知修复规则时预览应明确拒绝");
+                ModelRepairResult unknownResult = env.Service.Execute(item, badOutput, new[] { "not_a_rule" });
+                Check(!unknownResult.Success && unknownResult.Status == ModelRepairStatus.InvalidRequest &&
+                      !File.Exists(badOutput) && unknownResult.FailureReason.Contains("未知的修复规则"),
+                    "S3-S: 未知修复规则执行应失败且不生成文件");
+                ModelRepairPreview emptyRulePreview = env.Service.BuildPreview(item, badOutput, new string[0]);
+                Check(!emptyRulePreview.CanExecute && emptyRulePreview.Status == ModelRepairStatus.InvalidRequest &&
+                      emptyRulePreview.BlockingReason.Contains("未选择任何修复规则"),
+                    "S3-S: 空规则列表应被拒绝（不允许隐式执行全部规则）");
+            }
+
+            // ================= 未选择素材 / 非 OBJ 格式 =================
+            using (var env = new RepairTestEnv())
+            {
+                string outputPath = env.OutputPath("none.obj");
+                int logStart = env.Logging.Entries.Count;
+                ModelRepairPreview nullPreview = env.Service.BuildPreview(null, outputPath);
+                Check(!nullPreview.CanExecute && nullPreview.Status == ModelRepairStatus.InvalidRequest &&
+                      nullPreview.BlockingReason.Contains("未选择素材") && env.Logging.Entries.Count == logStart,
+                    "S3-S: 未选择素材预览应明确失败且不写日志/文件");
+                ModelRepairResult nullResult = env.Service.Execute(null, outputPath);
+                Check(!nullResult.Success && nullResult.Status == ModelRepairStatus.InvalidRequest &&
+                      nullResult.FailureReason.Contains("未选择素材") && !File.Exists(outputPath) &&
+                      HasLog(env.Logging, logStart, LogResult.Warning, "未选择素材"),
+                    "S3-S: 未选择素材执行应失败、写阻止日志且不生成文件");
+
+                AssetItem fbxItem = env.Import(Fixture("model_sample.fbx"));
+                string fbxOutput = env.OutputPath("fbx.obj");
+                int fbxLogStart = env.Logging.Entries.Count;
+                ModelRepairPreview fbxPreview = env.Service.BuildPreview(fbxItem, fbxOutput);
+                Check(!fbxPreview.CanExecute && fbxPreview.Status == ModelRepairStatus.UnsupportedFormat &&
+                      fbxPreview.BlockingReason.Contains("暂不支持") && fbxPreview.BlockingReason.Contains("OBJ"),
+                    "S3-S: 非 OBJ 格式预览应明确提示暂不支持自动修复");
+                ModelRepairResult fbxResult = env.Service.Execute(fbxItem, fbxOutput);
+                Check(!fbxResult.Success && fbxResult.Status == ModelRepairStatus.UnsupportedFormat &&
+                      !File.Exists(fbxOutput) && HasLog(env.Logging, fbxLogStart, LogResult.Warning, "未执行"),
+                    "S3-S: 非 OBJ 格式执行应返回 UnsupportedFormat、不生成文件并写提示日志");
+            }
+
+            // ================= 文件缺失 / 被修改 / 只读 =================
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "missing.obj");
+                AssetItem missingItem = env.Import(sourcePath);
+                File.Delete(sourcePath);
+                string outputPath = env.OutputPath("missing_out.obj");
+                int logStart = env.Logging.Entries.Count;
+                ModelRepairPreview missingPreview = env.Service.BuildPreview(missingItem, outputPath);
+                Check(!missingPreview.CanExecute && missingPreview.Status == ModelRepairStatus.FileCheckFailed &&
+                      missingPreview.BlockingReason.Contains("不存在") && !File.Exists(outputPath),
+                    "S3-S: 源文件不存在时预览应归为文件状态复检失败");
+                ModelRepairResult missingResult = env.Service.Execute(missingItem, outputPath);
+                Check(!missingResult.Success && missingResult.Status == ModelRepairStatus.FileCheckFailed &&
+                      !File.Exists(outputPath) && HasLog(env.Logging, logStart, LogResult.Error, "已阻止"),
+                    "S3-S: 源文件不存在时执行应被门禁阻止、不生成文件并写日志");
+            }
+
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "modified.obj");
+                AssetItem modifiedItem = env.Import(sourcePath);
+                File.AppendAllText(sourcePath, "v 8 8 8\n", new UTF8Encoding(false));
+                string outputPath = env.OutputPath("modified_out.obj");
+                ModelRepairPreview modifiedPreview = env.Service.BuildPreview(modifiedItem, outputPath);
+                ModelRepairResult modifiedResult = env.Service.Execute(modifiedItem, outputPath);
+                Check(!modifiedPreview.CanExecute && modifiedPreview.Status == ModelRepairStatus.FileCheckFailed &&
+                      modifiedPreview.BlockingReason.Contains("已变化") &&
+                      !modifiedResult.Success && modifiedResult.Status == ModelRepairStatus.FileCheckFailed &&
+                      !File.Exists(outputPath),
+                    "S3-S: 源文件被修改后预览与执行都应复检失败、不生成文件");
+            }
+
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "readonly.obj");
+                AssetItem item = env.Import(sourcePath);
+                File.SetAttributes(sourcePath, File.GetAttributes(sourcePath) | FileAttributes.ReadOnly);
+                try
+                {
+                    string sourceHash = ComputeRepairTestSha256(sourcePath);
+                    string outputPath = env.OutputPath("readonly_out.obj");
+                    ModelRepairResult result = env.Service.Execute(item, outputPath);
+                    Check(result.Success && result.Verified && File.Exists(outputPath) &&
+                          ComputeRepairTestSha256(sourcePath) == sourceHash &&
+                          (File.GetAttributes(sourcePath) & FileAttributes.ReadOnly) == FileAttributes.ReadOnly,
+                        "S3-S: 源文件只读时仍可只读解析并输出到独立目录，源文件内容与只读属性保持");
+                }
+                finally
+                {
+                    File.SetAttributes(sourcePath, FileAttributes.Normal);
+                }
+            }
+
+            // ================= 输出路径安全与不覆盖 =================
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_all_three_polygons.obj", "paths.obj");
+                AssetItem item = env.Import(sourcePath);
+                string sourceHash = ComputeRepairTestSha256(sourcePath);
+
+                ModelRepairPreview samePreview = env.Service.BuildPreview(item, sourcePath);
+                Check(!samePreview.CanExecute && samePreview.Status == ModelRepairStatus.OutputPathInvalid &&
+                      samePreview.BlockingReason.Contains("不能与源文件相同"),
+                    "S3-S: 输出路径与源文件相同应被预览拒绝");
+                ModelRepairResult sameResult = env.Service.Execute(item, sourcePath);
+                Check(!sameResult.Success && sameResult.Status == ModelRepairStatus.OutputPathInvalid &&
+                      ComputeRepairTestSha256(sourcePath) == sourceHash,
+                    "S3-S: 输出路径与源文件相同时执行应失败且源文件不变");
+
+                ModelRepairPreview sameDirPreview = env.Service.BuildPreview(item, Path.Combine(env.SourceDir, "out.obj"));
+                Check(!sameDirPreview.CanExecute && sameDirPreview.Status == ModelRepairStatus.OutputPathInvalid &&
+                      sameDirPreview.BlockingReason.Contains("源素材所在目录"),
+                    "S3-S: 输出到源文件所在目录应被拒绝");
+                string subDir = Path.Combine(env.SourceDir, "sub");
+                Directory.CreateDirectory(subDir);
+                ModelRepairPreview subDirPreview = env.Service.BuildPreview(item, Path.Combine(subDir, "out.obj"));
+                Check(!subDirPreview.CanExecute && subDirPreview.BlockingReason.Contains("源素材所在目录"),
+                    "S3-S: 输出到源目录子目录应被拒绝");
+
+                ModelRepairPreview extPreview = env.Service.BuildPreview(item, env.OutputPath("out.fbx"));
+                Check(!extPreview.CanExecute && extPreview.Status == ModelRepairStatus.OutputPathInvalid &&
+                      extPreview.BlockingReason.Contains(".obj"),
+                    "S3-S: 输出扩展名非 .obj 应被拒绝");
+                ModelRepairPreview missingDirPreview = env.Service.BuildPreview(item, Path.Combine(env.OutputDir, "no_dir", "out.obj"));
+                Check(!missingDirPreview.CanExecute && missingDirPreview.Status == ModelRepairStatus.OutputPathInvalid &&
+                      missingDirPreview.BlockingReason.Contains("输出目录不存在"),
+                    "S3-S: 输出目录不存在应被拒绝");
+                ModelRepairPreview emptyPreview = env.Service.BuildPreview(item, "   ");
+                Check(!emptyPreview.CanExecute && emptyPreview.Status == ModelRepairStatus.OutputPathInvalid &&
+                      emptyPreview.BlockingReason.Contains("输出路径为空"),
+                    "S3-S: 空白输出路径应被拒绝");
+                string dirAsOutput = env.OutputPath("dir.obj");
+                Directory.CreateDirectory(dirAsOutput);
+                ModelRepairPreview dirPreview = env.Service.BuildPreview(item, dirAsOutput);
+                Check(!dirPreview.CanExecute && dirPreview.Status == ModelRepairStatus.OutputPathInvalid,
+                    "S3-S: 输出路径是已存在目录时应被拒绝");
+
+                string existingOut = env.OutputPath("exists.obj");
+                File.WriteAllText(existingOut, "EXISTING_OBJ", new UTF8Encoding(false));
+                ModelRepairPreview existsPreview = env.Service.BuildPreview(item, existingOut);
+                Check(!existsPreview.CanExecute && existsPreview.Status == ModelRepairStatus.OutputFileExists &&
+                      existsPreview.BlockingReason.Contains("已存在"),
+                    "S3-S: 已存在输出 OBJ 时预览应明确拒绝覆盖");
+                ModelRepairResult existsResult = env.Service.Execute(item, existingOut);
+                Check(!existsResult.Success && existsResult.Status == ModelRepairStatus.OutputFileExists &&
+                      File.ReadAllText(existingOut) == "EXISTING_OBJ" &&
+                      !File.Exists(Path.ChangeExtension(existingOut, ".mtl")),
+                    "S3-S: 已存在输出 OBJ 时执行不得覆盖原文件也不得生成 MTL");
+
+                string existingMtlOut = env.OutputPath("exists_mtl.obj");
+                string existingMtl = Path.ChangeExtension(existingMtlOut, ".mtl");
+                File.WriteAllText(existingMtl, "EXISTING_MTL", new UTF8Encoding(false));
+                ModelRepairPreview existsMtlPreview = env.Service.BuildPreview(item, existingMtlOut);
+                Check(!existsMtlPreview.CanExecute && existsMtlPreview.Status == ModelRepairStatus.OutputFileExists &&
+                      existsMtlPreview.BlockingReason.Contains("配套材质库"),
+                    "S3-S: 配套 MTL 已存在时预览应明确拒绝");
+                ModelRepairResult existsMtlResult = env.Service.Execute(item, existingMtlOut);
+                Check(!existsMtlResult.Success && existsMtlResult.Status == ModelRepairStatus.OutputFileExists &&
+                      File.ReadAllText(existingMtl) == "EXISTING_MTL" && !File.Exists(existingMtlOut),
+                    "S3-S: 配套 MTL 已存在时执行不得覆盖且不得生成 OBJ");
+
+                ModelRepairPreview spacePreview = env.Service.BuildPreview(item, env.OutputPath("has space.obj"));
+                Check(!spacePreview.CanExecute && spacePreview.Status == ModelRepairStatus.OutputPathInvalid &&
+                      spacePreview.BlockingReason.Contains("空白字符"),
+                    "S3-S: 含材质模型输出文件名含空白应被拒绝");
+                ModelRepairPreview hashPreview = env.Service.BuildPreview(item, env.OutputPath("has#name.obj"));
+                Check(!hashPreview.CanExecute && hashPreview.Status == ModelRepairStatus.OutputPathInvalid &&
+                      hashPreview.BlockingReason.Contains("#"),
+                    "S3-S: 含材质模型输出文件名含 '#' 应被拒绝");
+                Check(ComputeRepairTestSha256(sourcePath) == sourceHash,
+                    "S3-S: 各类非法输出路径检查后源文件保持不变");
+            }
+
+            // 无材质模型允许含空白输出名，且不生成 MTL
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = Path.Combine(env.SourceDir, "no_material.obj");
+                File.WriteAllText(
+                    sourcePath,
+                    "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 8 8 8\nvt 0 0\nvt 1 0\nvt 0 1\nvn 0 0 1\nf 1/1/1 2/2/1 3/3/1\n",
+                    new UTF8Encoding(false));
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("no material space.obj");
+                ModelRepairPreview preview = env.Service.BuildPreview(item, outputPath);
+                Check(preview.CanExecute && preview.PlannedRules.Count == 1 &&
+                      preview.PlannedRules[0].RuleId == "remove_unused_vertices" &&
+                      preview.PlannedRules[0].RemovedCount == 1 &&
+                      !preview.Warnings.AnyContains("配套 MTL"),
+                    "S3-S: 无材质模型输出文件名含空白应允许预览（不生成 MTL）");
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(result.Success && result.Verified && result.MaterialLibraryOutputPath == string.Empty &&
+                      File.Exists(outputPath) && !File.Exists(Path.ChangeExtension(outputPath, ".mtl")) &&
+                      result.AfterErrorCount == 0 && result.AfterWarningCount == 0 && result.AfterInfoCount == 0,
+                    "S3-S: 无材质模型修复成功只生成 OBJ（不写 mtllib/MTL），重新检测无问题");
+            }
+
+            // ================= 报告规范化与预期新增警告 =================
+            using (var env = new RepairTestEnv())
+            {
+                AssetItem item = env.Import(env.CopySourceFixture("repair_unused_vertex.obj", "norm_mat.obj"));
+                string outputPath = env.OutputPath("norm_mat_out.obj");
+                ModelRepairPreview preview = env.Service.BuildPreview(item, outputPath);
+                Check(preview.CanExecute && ContainsIssueCode(preview.BeforeReport, "materials_without_mtllib") &&
+                      preview.Warnings.AnyContains("mtllib"),
+                    "S3-S: 含材质但无 mtllib 的源模型预览应提示写入器会重新生成 mtllib/MTL 的预期规范化");
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(result.Success && result.Verified &&
+                      ContainsIssueCode(result.AfterReport, "mtl_not_parsed") &&
+                      !ContainsIssueCode(result.AfterReport, "materials_without_mtllib") &&
+                      result.AfterErrorCount == 0 && result.AfterWarningCount == 0 &&
+                      File.Exists(Path.ChangeExtension(outputPath, ".mtl")),
+                    "S3-S: 写入器生成 mtllib/MTL 导致 materials_without_mtllib→mtl_not_parsed 的预期提示变化不应判失败");
+            }
+
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = Path.Combine(env.SourceDir, "mtllib_only.obj");
+                File.WriteAllText(
+                    sourcePath,
+                    "mtllib unused.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nv 8 8 8\nf 1 2 3\n",
+                    new UTF8Encoding(false));
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("mtllib_only_out.obj");
+                ModelRepairPreview preview = env.Service.BuildPreview(item, outputPath);
+                Check(preview.CanExecute && ContainsIssueCode(preview.BeforeReport, "mtllib_without_materials") &&
+                      preview.Warnings.AnyContains("mtllib"),
+                    "S3-S: 无材质但声明 mtllib 的源模型预览应提示原 mtllib 不会写出");
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(result.Success && result.Verified &&
+                      !ContainsIssueCode(result.AfterReport, "mtllib_without_materials") &&
+                      !ContainsIssueCode(result.AfterReport, "mtl_not_parsed") &&
+                      result.AfterErrorCount == 0 && result.AfterWarningCount == 2 && result.AfterInfoCount == 0 &&
+                      !File.Exists(Path.ChangeExtension(outputPath, ".mtl")),
+                    "S3-S: 无材质文档不写 mtllib、mtllib_without_materials 消失不应判失败（原有缺失属性警告保留）");
+            }
+
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_all_texcoords_unused.obj", "all_uv.obj");
+                AssetItem item = env.Import(sourcePath);
+                string sourceHash = ComputeRepairTestSha256(sourcePath);
+                string outputPath = env.OutputPath("all_uv_out.obj");
+                ModelRepairPreview preview = env.Service.BuildPreview(item, outputPath);
+                Check(preview.CanExecute && preview.Warnings.AnyContains("missing_texcoords"),
+                    "S3-S: 全部 UV 未使用模型预览应提示删除后可能新增 missing_texcoords 警告");
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(result.Success && result.Verified &&
+                      ContainsIssueCode(result.AfterReport, "missing_texcoords") &&
+                      result.AfterErrorCount == 0 && result.AfterWarningCount == 1 &&
+                      result.AfterInfoCount == 1,
+                    "S3-S: 删除全部未使用 UV 后出现的 missing_texcoords 属于预期变化，不应判为修复失败");
+                Check(ComputeRepairTestSha256(sourcePath) == sourceHash,
+                    "S3-S: 全部 UV 未使用夹具修复后源文件不变");
+            }
+
+            using (var env = new RepairTestEnv())
+            {
+                AssetItem item = env.Import(env.CopySourceFixture("repair_all_normals_unused.obj", "all_normals.obj"));
+                string outputPath = env.OutputPath("all_normals_out.obj");
+                ModelRepairPreview preview = env.Service.BuildPreview(item, outputPath);
+                Check(preview.CanExecute && preview.Warnings.AnyContains("missing_normals"),
+                    "S3-S: 全部法线未使用模型预览应提示删除后可能新增 missing_normals 警告");
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(result.Success && result.Verified &&
+                      ContainsIssueCode(result.AfterReport, "missing_normals") &&
+                      result.AfterErrorCount == 0 && result.AfterWarningCount == 1,
+                    "S3-S: 删除全部未使用法线后出现的 missing_normals 属于预期变化，不应判为修复失败");
+            }
+
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_materials_unused.obj", "mat_unused.obj");
+                string sourceMtlPath = Path.Combine(env.SourceDir, "repair_materials.mtl");
+                File.WriteAllText(sourceMtlPath, "newmtl unused_mat\nKd 0.1 0.2 0.3\nnewmtl used_mat\nKd 0.4 0.5 0.6\n", new UTF8Encoding(false));
+                AssetItem item = env.Import(sourcePath);
+                string sourceMtlHash = ComputeRepairTestSha256(sourceMtlPath);
+                string outputPath = env.OutputPath("mat_unused_out.obj");
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(result.Success && result.Verified &&
+                      ContainsIssueCode(result.AfterReport, "unused_material") &&
+                      result.AfterErrorCount == 0 && result.AfterWarningCount == 0 &&
+                      ComputeRepairTestSha256(sourceMtlPath) == sourceMtlHash &&
+                      File.ReadAllText(Path.ChangeExtension(outputPath, ".mtl")).Contains("newmtl unused_mat") &&
+                      File.ReadAllText(Path.ChangeExtension(outputPath, ".mtl")).Contains("newmtl used_mat"),
+                    "S3-S: 修复不得删除未使用材质、不得修改源 MTL，输出 MTL 应保留原材质顺序与名称");
+            }
+
+            // ================= 写入器不兼容文档（真实夹具 + 多网格） =================
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_material_reset.obj", "reset.obj");
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("reset_out.obj");
+                string sourceHash = ComputeRepairTestSha256(sourcePath);
+                int logStart = env.Logging.Entries.Count;
+                ModelRepairPreview preview = env.Service.BuildPreview(item, outputPath);
+                Check(!preview.CanExecute && preview.Status == ModelRepairStatus.WriterIncompatible &&
+                      preview.BlockingReason.Contains("写入器") && preview.BlockingReason.Contains("无材质") &&
+                      preview.TotalRemovedCount == 1,
+                    "S3-S: 写入器不支持无损写出的文档（材质面后无材质面）应在预览中明确阻断并标记 WriterIncompatible");
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(!result.Success && result.Status == ModelRepairStatus.WriterIncompatible &&
+                      !File.Exists(outputPath) && ComputeRepairTestSha256(sourcePath) == sourceHash &&
+                      HasLog(env.Logging, logStart, LogResult.Error, "未执行"),
+                    "S3-S: 写入器不兼容文档执行应失败、不生成文件、源文件不变并写日志");
+            }
+
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "multi.obj");
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("multi_out.obj");
+                StubModelCodec stub = new StubModelCodec("obj", new[] { ".obj" }, StubRepairCapabilities());
+                ModelDocument multiDoc = NewStubMultiMeshDocument();
+                stub.ReadHandler = path => ModelReadResult.Succeeded(multiDoc);
+                stub.InspectHandler = path => NewStubReport(path, "unused_vertex");
+                stub.WriteHandler = (doc, outPath, options) => throw new InvalidOperationException("多网格文档不应进入写入器");
+                ConfigureStubCodec(env, stub);
+                ModelRepairPreview preview = env.Service.BuildPreview(item, outputPath);
+                Check(!preview.CanExecute && preview.Status == ModelRepairStatus.WriterIncompatible &&
+                      preview.BlockingReason.Contains("单网格") && preview.TotalRemovedCount == 1,
+                    "S3-S: 多网格文档应被写入器兼容性预检阻断（WriterIncompatible），不进入写入");
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(!result.Success && result.Status == ModelRepairStatus.WriterIncompatible &&
+                      !File.Exists(outputPath) && stub.WriteCalls == 0,
+                    "S3-S: 多网格文档执行应失败、不调用写入器且不生成文件");
+            }
+
+            // ================= 写入失败 / 修复后校验失败 / 回滚清理（可控编解码器） =================
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "writefail.obj");
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("writefail_out.obj");
+                string sourceHash = ComputeRepairTestSha256(sourcePath);
+                StubModelCodec stub = new StubModelCodec("obj", new[] { ".obj" }, StubRepairCapabilities());
+                ModelDocument sourceDoc = NewStubRepairDocument(false);
+                stub.ReadHandler = path => ModelReadResult.Succeeded(sourceDoc);
+                stub.InspectHandler = path => NewStubReport(path, "unused_vertex");
+                stub.WriteHandler = (doc, outPath, options) => ModelWriteResult.Failed(ModelErrorCode.IoError, "模拟写入失败");
+                ConfigureStubCodec(env, stub);
+                int logStart = env.Logging.Entries.Count;
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(!result.Success && result.Status == ModelRepairStatus.WriteFailed && !result.Verified &&
+                      result.FailureReason.Contains("写入输出文件失败") && result.FailureReason.Contains("模拟写入失败") &&
+                      result.AfterReport == null && result.SourceHashVerified && result.SourceUnchanged &&
+                      !result.CleanupAttempted && result.CleanupSucceeded &&
+                      !File.Exists(outputPath) && ComputeRepairTestSha256(sourcePath) == sourceHash &&
+                      HasLog(env.Logging, logStart, LogResult.Error, "写入输出文件失败"),
+                    "S3-S: 写入器返回失败时应记录 WriteFailed、保留源文件、不留下输出文件并写失败日志");
+            }
+
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "rereadfail.obj");
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("rereadfail_out.obj");
+                string sourceHash = ComputeRepairTestSha256(sourcePath);
+                StubModelCodec stub = new StubModelCodec("obj", new[] { ".obj" }, StubRepairCapabilities());
+                ModelDocument sourceDoc = NewStubRepairDocument(false);
+                stub.ReadHandler = path => string.Equals(Path.GetFullPath(path), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase)
+                    ? ModelReadResult.Failed(ModelErrorCode.InvalidFormat, "模拟重新读取失败")
+                    : ModelReadResult.Succeeded(sourceDoc);
+                stub.InspectHandler = path => NewStubReport(path, "unused_vertex");
+                stub.WriteHandler = (doc, outPath, options) =>
+                {
+                    File.WriteAllText(outPath, "STUB_OUTPUT", new UTF8Encoding(false));
+                    return ModelWriteResult.Succeeded(outPath, "模拟写入成功");
+                };
+                ConfigureStubCodec(env, stub);
+                int logStart = env.Logging.Entries.Count;
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(!result.Success && result.Status == ModelRepairStatus.VerificationFailed &&
+                      result.FailureReason.Contains("修复后重新读取失败") && result.FailureReason.Contains("模拟重新读取失败") &&
+                      result.Verified == false && result.AfterReport == null &&
+                      result.CleanupAttempted && result.CleanupSucceeded && !File.Exists(outputPath) &&
+                      result.SourceHashVerified && result.SourceUnchanged &&
+                      ComputeRepairTestSha256(sourcePath) == sourceHash &&
+                      HasLog(env.Logging, logStart, LogResult.Error, "已清理本次生成的输出文件"),
+                    "S3-S: 写入成功后重新读取失败应判 VerificationFailed、清理本次输出、源文件不变并写日志");
+            }
+
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "targetremain.obj");
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("targetremain_out.obj");
+                StubModelCodec stub = new StubModelCodec("obj", new[] { ".obj" }, StubRepairCapabilities());
+                ModelDocument sourceDoc = NewStubRepairDocument(false);
+                ModelDocument expectedDoc = ApplyRepairRule(new UnusedVertexRepairRule(), sourceDoc).Document;
+                stub.ReadHandler = path => string.Equals(Path.GetFullPath(path), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase)
+                    ? ModelReadResult.Succeeded(expectedDoc)
+                    : ModelReadResult.Succeeded(sourceDoc);
+                stub.InspectHandler = path => string.Equals(Path.GetFullPath(path), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase)
+                    ? NewStubReport(path, "unused_vertex")
+                    : NewStubReport(path, "unused_vertex");
+                stub.WriteHandler = (doc, outPath, options) =>
+                {
+                    File.WriteAllText(outPath, "STUB_OUTPUT", new UTF8Encoding(false));
+                    return ModelWriteResult.Succeeded(outPath, "模拟写入成功");
+                };
+                ConfigureStubCodec(env, stub);
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(!result.Success && result.Status == ModelRepairStatus.VerificationFailed &&
+                      result.FailureReason.Contains("目标问题未消除") && result.FailureReason.Contains("unused_vertex") &&
+                      result.AfterReport != null && ContainsIssueCode(result.AfterReport, "unused_vertex") &&
+                      result.CleanupAttempted && result.CleanupSucceeded && !File.Exists(outputPath) && !result.Verified,
+                    "S3-S: 修复后目标问题仍未消除应判 VerificationFailed 并清理输出文件");
+            }
+
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "newerror.obj");
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("newerror_out.obj");
+                StubModelCodec stub = new StubModelCodec("obj", new[] { ".obj" }, StubRepairCapabilities());
+                ModelDocument sourceDoc = NewStubRepairDocument(false);
+                ModelDocument expectedDoc = ApplyRepairRule(new UnusedVertexRepairRule(), sourceDoc).Document;
+                stub.ReadHandler = path => string.Equals(Path.GetFullPath(path), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase)
+                    ? ModelReadResult.Succeeded(expectedDoc)
+                    : ModelReadResult.Succeeded(sourceDoc);
+                stub.InspectHandler = path => string.Equals(Path.GetFullPath(path), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase)
+                    ? ModelInspectionReport.Create(
+                        "obj",
+                        path,
+                        StubRepairCapabilities(),
+                        new[] { new ModelInspectionIssue(ModelIssueSeverity.Error, "invalid_material_reference", "模拟修复后新 Error", "面 #0") },
+                        "模拟修复后检测")
+                    : NewStubReport(path, "unused_vertex");
+                stub.WriteHandler = (doc, outPath, options) =>
+                {
+                    File.WriteAllText(outPath, "STUB_OUTPUT", new UTF8Encoding(false));
+                    return ModelWriteResult.Succeeded(outPath, "模拟写入成功");
+                };
+                ConfigureStubCodec(env, stub);
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(!result.Success && result.Status == ModelRepairStatus.VerificationFailed &&
+                      result.FailureReason.Contains("Error") && result.AfterReport != null &&
+                      result.AfterErrorCount == 1 && result.CleanupAttempted && result.CleanupSucceeded &&
+                      !File.Exists(outputPath) && !result.Verified,
+                    "S3-S: 修复后出现新的 Error 应判修复失败、记录 AfterReport 并清理输出文件");
+            }
+
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "datamismatch.obj");
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("datamismatch_out.obj");
+                StubModelCodec stub = new StubModelCodec("obj", new[] { ".obj" }, StubRepairCapabilities());
+                ModelDocument sourceDoc = NewStubRepairDocument(false);
+                ModelDocument expectedDoc = ApplyRepairRule(new UnusedVertexRepairRule(), sourceDoc).Document;
+                ModelDocument mismatchDoc = ApplyRepairRule(new UnusedVertexRepairRule(), sourceDoc).Document;
+                mismatchDoc.Meshes[0].Positions[0] = new ModelVector3(99f, 99f, 99f);
+                stub.ReadHandler = path => string.Equals(Path.GetFullPath(path), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase)
+                    ? ModelReadResult.Succeeded(mismatchDoc)
+                    : ModelReadResult.Succeeded(sourceDoc);
+                stub.InspectHandler = path => string.Equals(Path.GetFullPath(path), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase)
+                    ? ModelInspectionReport.Create("obj", path, StubRepairCapabilities(), null, "模拟修复后检测")
+                    : NewStubReport(path, "unused_vertex");
+                stub.WriteHandler = (doc, outPath, options) =>
+                {
+                    File.WriteAllText(outPath, "STUB_OUTPUT", new UTF8Encoding(false));
+                    return ModelWriteResult.Succeeded(outPath, "模拟写入成功");
+                };
+                ConfigureStubCodec(env, stub);
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(!result.Success && result.Status == ModelRepairStatus.VerificationFailed &&
+                      result.FailureReason.Contains("数据一致性校验失败") && result.FailureReason.Contains("坐标不一致") &&
+                      result.CleanupAttempted && result.CleanupSucceeded && !File.Exists(outputPath) && !result.Verified,
+                    "S3-S: 修复后重新读取的数据与预期不一致应判 VerificationFailed 并清理输出文件");
+            }
+
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "sourcechanged.obj");
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("sourcechanged_out.obj");
+                StubModelCodec stub = new StubModelCodec("obj", new[] { ".obj" }, StubRepairCapabilities());
+                ModelDocument sourceDoc = NewStubRepairDocument(false);
+                ModelDocument expectedDoc = ApplyRepairRule(new UnusedVertexRepairRule(), sourceDoc).Document;
+                stub.ReadHandler = path => string.Equals(Path.GetFullPath(path), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase)
+                    ? ModelReadResult.Succeeded(expectedDoc)
+                    : ModelReadResult.Succeeded(sourceDoc);
+                stub.InspectHandler = path => string.Equals(Path.GetFullPath(path), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase)
+                    ? ModelInspectionReport.Create("obj", path, StubRepairCapabilities(), null, "模拟修复后检测")
+                    : NewStubReport(path, "unused_vertex");
+                stub.WriteHandler = (doc, outPath, options) =>
+                {
+                    File.WriteAllText(outPath, "STUB_OUTPUT", new UTF8Encoding(false));
+                    File.AppendAllText(sourcePath, "v 7 7 7\n", new UTF8Encoding(false));
+                    return ModelWriteResult.Succeeded(outPath, "模拟写入成功");
+                };
+                ConfigureStubCodec(env, stub);
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(!result.Success && result.Status == ModelRepairStatus.SourceModified &&
+                      result.FailureReason.Contains("源文件发生变化") &&
+                      result.SourceHashVerified && !result.SourceUnchanged &&
+                      result.CleanupAttempted && result.CleanupSucceeded && !File.Exists(outputPath) && !result.Verified,
+                    "S3-S: 写入期间源文件发生变化必须判定 SourceModified、拒绝成功并清理输出文件");
+            }
+
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "cleanupmtl.obj");
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("cleanupmtl_out.obj");
+                string mtlPath = Path.ChangeExtension(outputPath, ".mtl");
+                StubModelCodec stub = new StubModelCodec("obj", new[] { ".obj" }, StubRepairCapabilities());
+                ModelDocument sourceDoc = NewStubRepairDocument(true);
+                ModelDocument expectedDoc = ApplyRepairRule(new UnusedVertexRepairRule(), sourceDoc).Document;
+                stub.ReadHandler = path => string.Equals(Path.GetFullPath(path), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase)
+                    ? ModelReadResult.Succeeded(expectedDoc)
+                    : ModelReadResult.Succeeded(sourceDoc);
+                stub.InspectHandler = path => string.Equals(Path.GetFullPath(path), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase)
+                    ? NewStubReport(path, "unused_vertex")
+                    : NewStubReport(path, "unused_vertex");
+                stub.WriteHandler = (doc, outPath, options) =>
+                {
+                    File.WriteAllText(outPath, "STUB_OBJ", new UTF8Encoding(false));
+                    File.WriteAllText(Path.ChangeExtension(outPath, ".mtl"), "STUB_MTL", new UTF8Encoding(false));
+                    return ModelWriteResult.Succeeded(outPath, "模拟写入成功");
+                };
+                ConfigureStubCodec(env, stub);
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(!result.Success && result.Status == ModelRepairStatus.VerificationFailed &&
+                      result.MaterialLibraryOutputPath == mtlPath &&
+                      result.CleanupAttempted && result.CleanupSucceeded &&
+                      !File.Exists(outputPath) && !File.Exists(mtlPath),
+                    "S3-S: 含材质修复校验失败时应同时清理本次生成的 OBJ 与配套 MTL");
+            }
+
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "cleanupfail.obj");
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("cleanupfail_out.obj");
+                StubModelCodec stub = new StubModelCodec("obj", new[] { ".obj" }, StubRepairCapabilities());
+                ModelDocument sourceDoc = NewStubRepairDocument(false);
+                FileStream heldLock = null;
+                stub.ReadHandler = path => string.Equals(Path.GetFullPath(path), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase)
+                    ? ModelReadResult.Failed(ModelErrorCode.InvalidFormat, "模拟校验失败")
+                    : ModelReadResult.Succeeded(sourceDoc);
+                stub.InspectHandler = path => NewStubReport(path, "unused_vertex");
+                stub.WriteHandler = (doc, outPath, options) =>
+                {
+                    File.WriteAllText(outPath, "LOCKED_OUTPUT", new UTF8Encoding(false));
+                    heldLock = new FileStream(outPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                    return ModelWriteResult.Succeeded(outPath, "模拟写入成功");
+                };
+                ConfigureStubCodec(env, stub);
+                ModelRepairResult result;
+                try
+                {
+                    result = env.Service.Execute(item, outputPath);
+                }
+                finally
+                {
+                    if (heldLock != null)
+                    {
+                        heldLock.Dispose();
+                    }
+                }
+
+                bool fileLeftBeforeCleanup = File.Exists(outputPath);
+                if (fileLeftBeforeCleanup)
+                {
+                    File.Delete(outputPath);
+                }
+
+                Check(!result.Success && result.Status == ModelRepairStatus.VerificationFailed &&
+                      result.CleanupAttempted && !result.CleanupSucceeded &&
+                      result.FailureReason.Contains("清理输出文件失败") && fileLeftBeforeCleanup,
+                    "S3-S: 校验失败且输出文件被占用无法清理时应明确记录清理失败与残留文件");
+            }
+        }
+
+        private static string ComputeRepairTestSha256(string path)
+        {
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(stream);
+                var builder = new StringBuilder(hash.Length * 2);
+                for (int i = 0; i < hash.Length; i++)
+                {
+                    builder.Append(hash[i].ToString("x2", CultureInfo.InvariantCulture));
+                }
+
+                return builder.ToString();
+            }
+        }
+
+        private static ModelCapabilities StubRepairCapabilities()
+        {
+            return ModelCapabilities.Recognize | ModelCapabilities.Read | ModelCapabilities.Inspect |
+                   ModelCapabilities.Write | ModelCapabilities.Mesh | ModelCapabilities.Normals |
+                   ModelCapabilities.TexCoords | ModelCapabilities.Materials | ModelCapabilities.Hierarchy;
+        }
+
+        private static ModelDocument NewStubRepairDocument(bool withMaterial)
+        {
+            var doc = new ModelDocument("obj", StubRepairCapabilities(), @"C:\stub\stub_source.obj");
+            var mesh = new ModelMesh { Name = "stub" };
+            mesh.Positions.Add(new ModelVector3(0f, 0f, 0f));
+            mesh.Positions.Add(new ModelVector3(1f, 0f, 0f));
+            mesh.Positions.Add(new ModelVector3(0f, 1f, 0f));
+            mesh.Positions.Add(new ModelVector3(9f, 9f, 9f));
+            mesh.Faces.Add(new ModelFace(new[] { 0, 1, 2 }, null, null, withMaterial ? 0 : -1));
+            doc.Meshes.Add(mesh);
+            if (withMaterial)
+            {
+                doc.Materials.Add(new ModelMaterial { Name = "mat_stub" });
+            }
+
+            return doc;
+        }
+
+        private static ModelDocument NewStubMultiMeshDocument()
+        {
+            var doc = new ModelDocument("obj", StubRepairCapabilities(), @"C:\stub\multi.obj");
+            var mesh1 = new ModelMesh { Name = "mesh1" };
+            mesh1.Positions.Add(new ModelVector3(0f, 0f, 0f));
+            mesh1.Positions.Add(new ModelVector3(1f, 0f, 0f));
+            mesh1.Positions.Add(new ModelVector3(0f, 1f, 0f));
+            mesh1.Positions.Add(new ModelVector3(9f, 9f, 9f));
+            mesh1.Faces.Add(new ModelFace(new[] { 0, 1, 2 }, null, null, -1));
+            doc.Meshes.Add(mesh1);
+            var mesh2 = new ModelMesh { Name = "mesh2" };
+            mesh2.Positions.Add(new ModelVector3(0f, 0f, 0f));
+            mesh2.Positions.Add(new ModelVector3(1f, 0f, 0f));
+            mesh2.Positions.Add(new ModelVector3(0f, 1f, 0f));
+            mesh2.Faces.Add(new ModelFace(new[] { 0, 1, 2 }, null, null, -1));
+            doc.Meshes.Add(mesh2);
+            return doc;
+        }
+
+        private static ModelInspectionReport NewStubReport(string path, string code)
+        {
+            return ModelInspectionReport.Create(
+                "obj",
+                path,
+                StubRepairCapabilities(),
+                new[] { new ModelInspectionIssue(ModelIssueSeverity.Info, code, "模拟检测问题 " + code, "顶点 #3") },
+                "模拟检测报告");
+        }
+
+        private static void ConfigureStubCodec(RepairTestEnv env, StubModelCodec stubCodec)
+        {
+            env.CodecRegistry = new ModelCodecRegistry();
+            env.CodecRegistry.Register(stubCodec);
+            env.Service = new ModelRepairService(env.Logging, env.Gate, env.Recheck, env.CodecRegistry, env.RuleRegistry);
+        }
+
+        private sealed class StubModelRepairRule : IModelRepairRule
+        {
+            private readonly IReadOnlyList<string> _codes;
+
+            public StubModelRepairRule(string ruleId, string displayName, string[] targetCodes)
+            {
+                RuleId = ruleId;
+                DisplayName = displayName;
+                _codes = Array.AsReadOnly(targetCodes ?? Array.Empty<string>());
+            }
+
+            public string RuleId { get; }
+            public string DisplayName { get; }
+            public IReadOnlyList<string> TargetIssueCodes => _codes;
+            public Func<ModelRepairContext, ModelRepairRuleResult> Handler { get; set; }
+
+            public ModelRepairRuleResult Apply(ModelRepairContext context)
+            {
+                if (Handler == null)
+                {
+                    throw new InvalidOperationException("stub repair rule 未配置 Handler");
+                }
+
+                return Handler(context);
+            }
+        }
+
+        private sealed class RepairTestEnv : IDisposable
+        {
+            public RepairTestEnv()
+            {
+                Root = Path.Combine(Path.GetTempPath(), "asset-repair-s3-" + Guid.NewGuid().ToString("N"));
+                SourceDir = Path.Combine(Root, "source");
+                OutputDir = Path.Combine(Root, "output");
+                Directory.CreateDirectory(SourceDir);
+                Directory.CreateDirectory(OutputDir);
+
+                Logging = new LoggingService();
+                ImportService = new AssetImportService(
+                    Logging,
+                    new StubFilePicker(_ => FilePickResult.Cancelled()),
+                    AssetInfoReaderRegistry.CreateDefault());
+                Recheck = new AssetFileRecheckService();
+                Gate = new AssetTaskGate(Logging, Recheck);
+                CodecRegistry = new ModelCodecRegistry();
+                CodecRegistry.Register(new ObjModelCodec());
+                RuleRegistry = ModelRepairRuleRegistry.CreateDefault();
+                Service = new ModelRepairService(Logging, Gate, Recheck, CodecRegistry, RuleRegistry);
+            }
+
+            public string Root { get; }
+            public string SourceDir { get; }
+            public string OutputDir { get; }
+            public LoggingService Logging { get; }
+            public AssetImportService ImportService { get; }
+            public AssetFileRecheckService Recheck { get; }
+            public AssetTaskGate Gate { get; }
+            public ModelCodecRegistry CodecRegistry { get; set; }
+            public ModelRepairRuleRegistry RuleRegistry { get; }
+            public ModelRepairService Service { get; set; }
+
+            public string CopySourceFixture(string fixtureName, string targetName = null)
+            {
+                string target = Path.Combine(SourceDir, targetName ?? fixtureName);
+                File.Copy(RepairFixture(fixtureName), target);
+                return target;
+            }
+
+            public AssetItem Import(string path)
+            {
+                AssetImportResult result = ImportService.ImportPath(ModuleType.Model3D, path);
+                Check(result != null && result.Success && result.Item != null,
+                    "S3-S: 修复服务测试准备导入应成功：" + Path.GetFileName(path));
+                return result != null ? result.Item : null;
+            }
+
+            public string OutputPath(string fileName)
+            {
+                return Path.Combine(OutputDir, fileName);
+            }
+
+            public void Dispose()
+            {
+                ImportService.Dispose();
+                try
+                {
+                    Directory.Delete(Root, true);
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning("[ReaderSelfTest] S3-S 临时目录清理失败：" + ex.Message);
+                }
+            }
+        }
+
+        private static bool AnyContains(this IReadOnlyList<string> list, string part)
+        {
+            if (list == null || string.IsNullOrEmpty(part))
+            {
+                return false;
+            }
+
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i] != null && list[i].Contains(part))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static bool HasIssue(ModelInspectionReport report, string code, ModelIssueSeverity severity, string location)
