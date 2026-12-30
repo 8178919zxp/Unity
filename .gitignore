@@ -1,0 +1,34 @@
+# 作品集根目录通用忽略规则。
+# 子项目 AssetRepairTool/.gitignore 已覆盖自身生成目录，此处做二次保护，
+# 规则限定在子项目根层级，避免误伤 Tests/TestData 下的夹具目录（如 obj/）。
+
+AssetRepairTool/[Ll]ibrary/
+AssetRepairTool/[Tt]emp/
+AssetRepairTool/[Oo]bj/
+AssetRepairTool/[Ll]ogs/
+AssetRepairTool/[Uu]ser[Ss]ettings/
+AssetRepairTool/[Mm]emoryCaptures/
+AssetRepairTool/[Bb]uild/
+AssetRepairTool/[Bb]uilds/
+AssetRepairTool/*.apk
+AssetRepairTool/*.aab
+AssetRepairTool/*.unitypackage
+
+# IDE / 系统生成文件
+.vs/
+.vscode/
+.idea/
+*.csproj
+*.unityproj
+*.sln
+*.slnx
+*.suo
+*.tmp
+*.user
+*.userprefs
+*.pdb
+*.mdb
+*.opendb
+.DS_Store
+Thumbs.db
+desktop.ini
