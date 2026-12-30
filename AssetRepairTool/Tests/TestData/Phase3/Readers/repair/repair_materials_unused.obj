@@ -1,0 +1,14 @@
+# 含未使用材质 + 未使用顶点（规则不得改变材质顺序与面材质引用）
+mtllib repair_materials.mtl
+o MatObject
+v 0 0 0
+v 1 0 0
+v 0 1 0
+v 8 8 8
+vt 0 0
+vt 1 0
+vt 0 1
+vn 0 0 1
+usemtl unused_mat
+usemtl used_mat
+f 1/1/1 2/2/1 3/3/1

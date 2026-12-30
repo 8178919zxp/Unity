@@ -1,0 +1,17 @@
+# 混合缺失 UV/法线角点（-1）+ 未使用 UV/法线
+o MixedOptional
+v 0 0 0
+v 1 0 0
+v 0 1 0
+v 1 1 0
+vt 0 0
+vt 1 0
+vt 0 1
+vt 1 1
+vt 9 9
+vn 0 0 1
+vn 0 1 0
+vn 8 8 8
+usemtl mat_a
+f 1/1/1 2/2 3/3/1
+f 1/1 2/2 3/3 4/4

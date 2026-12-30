@@ -1,0 +1,211 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements" xmlns:uie="UnityEditor.UIElements" editor-extension-mode="False">
+    <ui:ScrollView class="page-scroll">
+        <ui:VisualElement class="page-content">
+            <ui:VisualElement class="page-header">
+                <ui:VisualElement class="page-header__titles">
+                    <ui:Label text="天空盒处理" class="page-title" />
+                    <ui:Label text="管理天空盒六面贴图；支持面识别、数量/格式/尺寸一致性检查、图片结构检测与标准化另存。" class="page-subtitle" />
+                </ui:VisualElement>
+                <ui:VisualElement class="page-header__actions">
+                    <ui:Label text="检测 + 另存" class="phase-chip" />
+                    <ui:Button name="btn-import" text="＋ 导入天空盒文件" class="btn btn--primary" />
+                </ui:VisualElement>
+            </ui:VisualElement>
+
+            <ui:VisualElement class="page-grid">
+                <ui:VisualElement class="card card--list">
+                    <ui:VisualElement class="card__header">
+                        <ui:Label text="天空盒文件列表" class="card__title" />
+                        <ui:Label name="asset-count" text="0 个文件" class="card__meta" />
+                        <ui:Button name="btn-clear-list" text="清空列表" class="btn btn--ghost btn--small" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="format-hint">
+                        <ui:Label text="支持格式：.png · .jpg · .jpeg · .bmp —— 六面命名支持 px/nx/py/ny/pz/nz、right/left/top/bottom/front/back 等常见约定" class="format-hint__text" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="table-head">
+                        <ui:Label text="文件名" class="table-head__cell table-head__cell--name" />
+                        <ui:Label text="格式" class="table-head__cell table-head__cell--format" />
+                        <ui:Label text="大小" class="table-head__cell table-head__cell--size" />
+                        <ui:Label text="状态" class="table-head__cell table-head__cell--status" />
+                        <ui:Label text="操作" class="table-head__cell table-head__cell--action" />
+                    </ui:VisualElement>
+                    <ui:VisualElement name="asset-rows" class="asset-rows" />
+                    <ui:VisualElement name="asset-empty" class="empty-state">
+                        <ui:VisualElement class="empty-state__badge">
+                            <ui:Label text="SKY" class="empty-state__badge-text" />
+                        </ui:VisualElement>
+                        <ui:Label text="尚未导入天空盒文件" class="empty-state__title" />
+                        <ui:Label text="点击“导入天空盒文件”可一次多选六面贴图；仅读取基础信息，不会修改或复制原文件。" class="empty-state__desc" />
+                    </ui:VisualElement>
+                </ui:VisualElement>
+
+                <ui:VisualElement class="card card--detail">
+                    <ui:VisualElement class="card__header">
+                        <ui:Label text="预览与信息" class="card__title" />
+                        <ui:Label name="detail-meta" text="未选择天空盒" class="card__meta" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="skybox-grid">
+                        <ui:VisualElement class="skybox-face">
+                            <ui:Label text="+X 右" class="skybox-face__label" />
+                            <ui:Label name="sky-face-px" text="未检测" class="skybox-face__hint" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="skybox-face">
+                            <ui:Label text="-X 左" class="skybox-face__label" />
+                            <ui:Label name="sky-face-nx" text="未检测" class="skybox-face__hint" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="skybox-face">
+                            <ui:Label text="+Y 上" class="skybox-face__label" />
+                            <ui:Label name="sky-face-py" text="未检测" class="skybox-face__hint" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="skybox-face">
+                            <ui:Label text="-Y 下" class="skybox-face__label" />
+                            <ui:Label name="sky-face-ny" text="未检测" class="skybox-face__hint" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="skybox-face">
+                            <ui:Label text="+Z 前" class="skybox-face__label" />
+                            <ui:Label name="sky-face-pz" text="未检测" class="skybox-face__hint" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="skybox-face">
+                            <ui:Label text="-Z 后" class="skybox-face__label" />
+                            <ui:Label name="sky-face-nz" text="未检测" class="skybox-face__hint" />
+                        </ui:VisualElement>
+                    </ui:VisualElement>
+                    <ui:VisualElement class="detail-list">
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="文件名" class="detail-row__key" />
+                            <ui:Label name="detail-file-name" text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="格式" class="detail-row__key" />
+                            <ui:Label name="detail-format" text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="文件大小" class="detail-row__key" />
+                            <ui:Label name="detail-size" text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row detail-row--path">
+                            <ui:Label text="完整路径" class="detail-row__key" />
+                            <ui:Label name="detail-path" text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="导入时间" class="detail-row__key" />
+                            <ui:Label name="detail-imported" text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                    </ui:VisualElement>
+                </ui:VisualElement>
+            </ui:VisualElement>
+
+            <ui:VisualElement name="skybox-inspection-card" class="card card--inspection">
+                <ui:VisualElement class="card__header inspect-header">
+                    <ui:Label text="六面天空盒检查" class="card__title" />
+                    <ui:Label name="sky-inspect-count" text="0 个文件" class="card__meta inspect-model-name" />
+                    <ui:Button name="btn-skybox-inspect" text="检测六面" class="btn btn--primary btn--small inspect-button" />
+                </ui:VisualElement>
+                <ui:VisualElement class="inspect-topline">
+                    <ui:Label name="sky-inspect-status" text="尚未检测" class="inspect-status inspect-state--muted" />
+                    <ui:Label name="sky-inspect-message" text="导入六面贴图后点击“检测六面”，查看数量、格式、尺寸与图片结构问题。" class="inspect-message" />
+                </ui:VisualElement>
+                <ui:VisualElement class="inspect-body">
+                    <ui:VisualElement class="inspect-list-panel">
+                        <ui:ScrollView class="inspect-detail__scroll">
+                            <ui:VisualElement name="sky-issue-list" class="inspect-issue-list" />
+                        </ui:ScrollView>
+                    </ui:VisualElement>
+                    <ui:VisualElement class="inspect-detail">
+                        <ui:Label text="检查范围" class="inspect-detail__title" />
+                        <ui:ScrollView class="inspect-detail__scroll">
+                            <ui:Label name="sky-inspect-note" text="检查范围：六面命名与数量、格式一致性、宽高一致性与正方形建议、各面 PNG/JPEG/BMP 结构检测（复用图片模块解析器）。不解码像素、不重编码、不修改原文件。" class="inspect-detail__message" />
+                        </ui:ScrollView>
+                    </ui:VisualElement>
+                </ui:VisualElement>
+            </ui:VisualElement>
+
+            <ui:VisualElement name="skybox-repair-card" class="card card--repair">
+                <ui:VisualElement class="card__header repair-header">
+                    <ui:Label text="六面标准化另存" class="card__title" />
+                    <ui:Label name="sky-repair-name" text="未检测" class="card__meta repair-model-name" />
+                    <ui:Label name="sky-repair-status" text="未就绪" class="repair-status repair-state--muted" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-topline">
+                    <ui:Label text="仅当六面检查无错误时，把六张贴图统一另存为 px/nx/py/ny/pz/nz 命名；可安全修复的结构问题一并处理，像素内容不改动，源文件只读。" class="repair-hint" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-output-row">
+                    <ui:Label text="输出目录" class="repair-row__key" />
+                    <ui:Label name="sky-output-dir" text="尚未选择输出目录" class="repair-output-path" />
+                    <ui:Button name="btn-skybox-choose-output" text="选择输出目录…" class="btn btn--secondary btn--small repair-button" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-error-row">
+                    <ui:Label name="sky-error" text="" class="repair-error" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-actions-row">
+                    <ui:Button name="btn-skybox-preview" text="生成另存预览" class="btn btn--secondary btn--small repair-button" />
+                    <ui:Button name="btn-skybox-execute" text="执行标准化另存" class="btn btn--primary btn--small repair-button" />
+                    <ui:Label text="在保存对话框中选定目标目录下的文件名，仅使用其所在目录，不会创建该占位文件。" class="repair-note" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-panels">
+                    <ui:VisualElement class="repair-panel">
+                        <ui:Label text="另存预览" class="repair-panel__title" />
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="输出目录" class="repair-row__key" />
+                            <ui:Label name="sky-preview-dir" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="输出文件" class="repair-row__key" />
+                            <ui:Label name="sky-preview-files" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="执行判定" class="repair-row__key" />
+                            <ui:Label name="sky-preview-verdict" text="尚未生成另存预览。" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-block">
+                            <ui:Label text="计划规则" class="repair-block__label" />
+                            <ui:Label name="sky-preview-rules" text="—" class="repair-block__text" />
+                        </ui:VisualElement>
+                    </ui:VisualElement>
+                    <ui:VisualElement class="repair-panel repair-panel--last">
+                        <ui:Label text="另存结果" class="repair-panel__title" />
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="结果状态" class="repair-row__key" />
+                            <ui:Label name="sky-result-status" text="尚未执行另存" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="输出目录" class="repair-row__key" />
+                            <ui:Label name="sky-result-dir" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="写后重新检测" class="repair-row__key" />
+                            <ui:Label name="sky-result-verified" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="失败原因" class="repair-row__key" />
+                            <ui:Label name="sky-result-reason" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="输出清理" class="repair-row__key" />
+                            <ui:Label name="sky-result-cleanup" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                    </ui:VisualElement>
+                </ui:VisualElement>
+            </ui:VisualElement>
+
+            <ui:VisualElement class="card card--actions">
+                <ui:VisualElement class="card__header">
+                    <ui:Label text="其它操作（占位）" class="card__title" />
+                    <ui:Label name="action-status" text="任务前自动复检原文件 · 以下功能尚未实现，不会修改任何文件" class="card__meta action-status" />
+                </ui:VisualElement>
+                <ui:VisualElement class="action-row">
+                    <ui:VisualElement class="action-item">
+                        <ui:Label text="接缝校正" class="action-item__name" />
+                        <ui:Label text="检测并缓解天空盒边缘接缝问题（暂未实现，需要像素级处理）。" class="action-item__desc" />
+                        <ui:Button text="执行接缝校正" class="btn btn--secondary js-placeholder-action" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="action-item action-item--last">
+                        <ui:Label text="分辨率统一" class="action-item__name" />
+                        <ui:Label text="将六个面缩放到目标分辨率（暂未实现，不做重编码或插值）。" class="action-item__desc" />
+                        <ui:Button text="统一面分辨率" class="btn btn--secondary js-placeholder-action" />
+                    </ui:VisualElement>
+                </ui:VisualElement>
+            </ui:VisualElement>
+        </ui:VisualElement>
+    </ui:ScrollView>
+</ui:UXML>

@@ -1,0 +1,370 @@
+[
+  {
+    "ok": true,
+    "message": "独立程序启动并创建主窗口：'素材修复工具'"
+  },
+  {
+    "ok": true,
+    "message": "客户区为 1280x720：实际 (1280, 720)"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：01-1280x720-initial.png"
+  },
+  {
+    "ok": true,
+    "message": "原生对话框已打开：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "对话框控件定位成功：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "原生对话框已打开：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "对话框控件定位成功：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "原生对话框已打开：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "对话框控件定位成功：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "原生对话框已打开：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "对话框控件定位成功：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "定位“检测模型”按钮成功：1280x720"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：02-1280x720-mixed-warning-top.png"
+  },
+  {
+    "ok": true,
+    "message": "1280x720 滚动后仍可定位检测卡片"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：03-1280x720-mixed-warning-list.png"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：04-1280x720-mixed-filter-warning.png"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：05-1280x720-mixed-detail.png"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：06-1280x720-mixed-filter-error-empty.png"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：07-1280x720-mixed-filter-all.png"
+  },
+  {
+    "ok": true,
+    "message": "1280x720 流程结束时程序仍在运行"
+  },
+  {
+    "ok": true,
+    "message": "Player 日志无异常：ui-1280x720-player.log (命中 0 行)"
+  },
+  {
+    "ok": true,
+    "message": "独立程序启动并创建主窗口：'素材修复工具'"
+  },
+  {
+    "ok": true,
+    "message": "客户区为 1600x900：实际 (1600, 900)"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：01-1600x900-initial.png"
+  },
+  {
+    "ok": true,
+    "message": "原生对话框已打开：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "对话框控件定位成功：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "原生对话框已打开：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "对话框控件定位成功：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "原生对话框已打开：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "对话框控件定位成功：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "原生对话框已打开：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "对话框控件定位成功：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "原生对话框已打开：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "对话框控件定位成功：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "原生对话框已打开：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "对话框控件定位成功：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：02-1600x900-imported.png"
+  },
+  {
+    "ok": true,
+    "message": "定位“检测模型”按钮成功：1600x900 mixed"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：03-1600x900-mixed-warning-top.png"
+  },
+  {
+    "ok": true,
+    "message": "1600x900 混合模型报告列表可见"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：04-1600x900-mixed-warning-all.png"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：05-1600x900-mixed-filter-error-empty.png"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：06-1600x900-mixed-filter-warning.png"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：07-1600x900-mixed-detail-warning.png"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：08-1600x900-mixed-filter-info-detail-cleared.png"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：09-1600x900-mixed-filter-all.png"
+  },
+  {
+    "ok": true,
+    "message": "定位“检测模型”按钮成功：1600x900 error"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：10-1600x900-error-top.png"
+  },
+  {
+    "ok": true,
+    "message": "1600x900 Error 模型报告列表可见"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：11-1600x900-error-filter-error.png"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：12-1600x900-error-issue-detail.png"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：13-1600x900-error-filter-warning-empty.png"
+  },
+  {
+    "ok": true,
+    "message": "定位“检测模型”按钮成功：1600x900 clean"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：14-1600x900-clean-pass-top.png"
+  },
+  {
+    "ok": true,
+    "message": "1600x900 干净模型报告可见"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：15-1600x900-clean-list.png"
+  },
+  {
+    "ok": true,
+    "message": "定位“检测模型”按钮成功：1600x900 info-only"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：16-1600x900-info-only-pass-top.png"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：17-1600x900-info-only-filter-info.png"
+  },
+  {
+    "ok": true,
+    "message": "定位“检测模型”按钮成功：1600x900 fbx"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：18-1600x900-fbx-unsupported.png"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：19-1600x900-back-clean-top.png"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：20-1600x900-audio-module.png"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：21-1600x900-back-model-report.png"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：22-1600x900-after-delete-current.png"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：23-1600x900-after-clear-list.png"
+  },
+  {
+    "ok": true,
+    "message": "原生对话框已打开：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "对话框控件定位成功：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：24-1600x900-reimport-pending.png"
+  },
+  {
+    "ok": true,
+    "message": "定位“检测模型”按钮成功：1600x900 reimport"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：25-1600x900-reimport-detected.png"
+  },
+  {
+    "ok": true,
+    "message": "1600x900 完整流程结束时程序仍在运行"
+  },
+  {
+    "ok": true,
+    "message": "Player 日志无异常：ui-1600x900-player.log (命中 0 行)"
+  },
+  {
+    "ok": true,
+    "message": "独立程序启动并创建主窗口：'素材修复工具'"
+  },
+  {
+    "ok": true,
+    "message": "客户区为 1920x1080：实际 (1920, 1080)"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：01-1920x1080-initial.png"
+  },
+  {
+    "ok": true,
+    "message": "原生对话框已打开：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "对话框控件定位成功：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "原生对话框已打开：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "对话框控件定位成功：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "原生对话框已打开：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "对话框控件定位成功：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "原生对话框已打开：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "对话框控件定位成功：选择 3D 模型文件"
+  },
+  {
+    "ok": true,
+    "message": "定位“检测模型”按钮成功：1920x1080 mixed"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：02-1920x1080-mixed-warning-top.png"
+  },
+  {
+    "ok": true,
+    "message": "1920x1080 检测卡片可见"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：03-1920x1080-mixed-warning-list.png"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：04-1920x1080-mixed-detail.png"
+  },
+  {
+    "ok": true,
+    "message": "截图已保存：05-1920x1080-mixed-filter-info.png"
+  },
+  {
+    "ok": true,
+    "message": "1920x1080 流程结束时程序仍在运行"
+  },
+  {
+    "ok": true,
+    "message": "Player 日志无异常：ui-1920x1080-player.log (命中 0 行)"
+  }
+]

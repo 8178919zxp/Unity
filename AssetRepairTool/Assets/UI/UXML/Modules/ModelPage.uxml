@@ -1,0 +1,261 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements" xmlns:uie="UnityEditor.UIElements" editor-extension-mode="False">
+    <ui:ScrollView class="page-scroll">
+        <ui:VisualElement class="page-content">
+            <ui:VisualElement class="page-header">
+                <ui:VisualElement class="page-header__titles">
+                    <ui:Label text="3D 模型处理" class="page-title" />
+                    <ui:Label text="管理 3D 模型及其动画资源；当前支持 OBJ 只读检测与自动修复（输出另存到新文件，不修改源文件）。" class="page-subtitle" />
+                </ui:VisualElement>
+                <ui:VisualElement class="page-header__actions">
+                    <ui:Label text="只读导入" class="phase-chip" />
+                    <ui:Button name="btn-import" text="＋ 导入模型文件" class="btn btn--primary" />
+                </ui:VisualElement>
+            </ui:VisualElement>
+
+            <ui:VisualElement class="page-grid">
+                <ui:VisualElement class="card card--list">
+                    <ui:VisualElement class="card__header">
+                        <ui:Label text="文件列表" class="card__title" />
+                        <ui:Label name="asset-count" text="0 个文件" class="card__meta" />
+                        <ui:Button name="btn-clear-list" text="清空列表" class="btn btn--ghost btn--small" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="format-hint">
+                        <ui:Label text="支持格式：.fbx · .obj · .glb · .dae —— 仅读取文件基础信息；语义检测与自动修复当前仅支持 OBJ（只读导入）" class="format-hint__text" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="table-head">
+                        <ui:Label text="文件名" class="table-head__cell table-head__cell--name" />
+                        <ui:Label text="格式" class="table-head__cell table-head__cell--format" />
+                        <ui:Label text="大小" class="table-head__cell table-head__cell--size" />
+                        <ui:Label text="状态" class="table-head__cell table-head__cell--status" />
+                        <ui:Label text="操作" class="table-head__cell table-head__cell--action" />
+                    </ui:VisualElement>
+                    <ui:VisualElement name="asset-rows" class="asset-rows" />
+                    <ui:VisualElement name="asset-empty" class="empty-state">
+                        <ui:VisualElement class="empty-state__badge">
+                            <ui:Label text="3D" class="empty-state__badge-text" />
+                        </ui:VisualElement>
+                        <ui:Label text="尚未导入 3D 模型文件" class="empty-state__title" />
+                        <ui:Label text="点击“导入模型文件”选择本地文件；仅读取基础信息，不会修改或复制原文件。" class="empty-state__desc" />
+                    </ui:VisualElement>
+                </ui:VisualElement>
+
+                <ui:VisualElement class="card card--detail">
+                    <ui:VisualElement class="card__header">
+                        <ui:Label text="素材详情" class="card__title" />
+                        <ui:Label name="detail-meta" text="未选择素材" class="card__meta" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="detail-list">
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="文件名" class="detail-row__key" />
+                            <ui:Label name="detail-file-name" text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="格式" class="detail-row__key" />
+                            <ui:Label name="detail-format" text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="文件大小" class="detail-row__key" />
+                            <ui:Label name="detail-size" text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row detail-row--path">
+                            <ui:Label text="完整路径" class="detail-row__key" />
+                            <ui:Label name="detail-path" text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="导入时间" class="detail-row__key" />
+                            <ui:Label name="detail-imported" text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="detail-row">
+                            <ui:Label text="结构解析" class="detail-row__key" />
+                            <ui:Label name="detail-structure" text="—" class="detail-row__value" />
+                        </ui:VisualElement>
+                    </ui:VisualElement>
+                    <ui:VisualElement class="note-box">
+                        <ui:Label text="当前支持 OBJ 只读检测与未使用数据自动修复：检测与预览均不修改源文件；修复结果另存到独立目录的新文件，并在写入后重新读取和检测验证。" class="note-box__text" />
+                    </ui:VisualElement>
+                </ui:VisualElement>
+            </ui:VisualElement>
+
+            <ui:VisualElement name="inspection-card" class="card card--inspection">
+                <ui:VisualElement class="card__header inspect-header">
+                    <ui:Label text="模型检测报告" class="card__title" />
+                    <ui:Label name="inspect-model-name" text="未选择模型" class="card__meta inspect-model-name" />
+                    <ui:Button name="btn-inspect-model" text="检测模型" class="btn btn--primary btn--small inspect-button" />
+                </ui:VisualElement>
+                <ui:VisualElement class="inspect-topline">
+                    <ui:Label name="inspect-status" text="尚未检测" class="inspect-status inspect-state--muted" />
+                    <ui:Label name="inspect-message" text="请在左侧文件列表中选择一个模型文件。" class="inspect-message" />
+                </ui:VisualElement>
+                <ui:VisualElement class="inspect-summary">
+                    <ui:VisualElement class="inspect-count inspect-count--error">
+                        <ui:Label text="Error" class="inspect-count__label" />
+                        <ui:Label name="inspect-error-count" text="0" class="inspect-count__value inspect-count__value--error" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="inspect-count inspect-count--warning">
+                        <ui:Label text="Warning" class="inspect-count__label" />
+                        <ui:Label name="inspect-warning-count" text="0" class="inspect-count__value inspect-count__value--warning" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="inspect-count inspect-count--info">
+                        <ui:Label text="Info" class="inspect-count__label" />
+                        <ui:Label name="inspect-info-count" text="0" class="inspect-count__value inspect-count__value--info" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="inspect-conclusion">
+                        <ui:Label text="检测结论" class="inspect-conclusion__label" />
+                        <ui:Label name="inspect-conclusion" text="尚未检测" class="inspect-conclusion__value inspect-state--muted" />
+                    </ui:VisualElement>
+                </ui:VisualElement>
+                <ui:VisualElement class="inspect-toolbar">
+                    <ui:Label text="筛选" class="inspect-toolbar__label" />
+                    <ui:Button name="btn-filter-all" text="全部" class="inspect-filter inspect-filter--active" />
+                    <ui:Button name="btn-filter-error" text="Error" class="inspect-filter" />
+                    <ui:Button name="btn-filter-warning" text="Warning" class="inspect-filter" />
+                    <ui:Button name="btn-filter-info" text="Info" class="inspect-filter" />
+                    <ui:Label name="inspect-filter-count" text="当前筛选：全部 · 0 条" class="inspect-filter-count" />
+                </ui:VisualElement>
+                <ui:VisualElement class="inspect-body">
+                    <ui:VisualElement class="inspect-list-panel">
+                        <ui:VisualElement name="inspect-list-host" class="inspect-list-host" />
+                        <ui:VisualElement name="inspect-empty" class="inspect-empty">
+                            <ui:Label name="inspect-empty-text" text="请先在左侧文件列表中选择一个模型文件，再点击“检测模型”。" class="inspect-empty__text" />
+                        </ui:VisualElement>
+                    </ui:VisualElement>
+                    <ui:VisualElement class="inspect-detail">
+                        <ui:Label text="问题详情" class="inspect-detail__title" />
+                        <ui:VisualElement class="inspect-detail__row">
+                            <ui:Label text="等级" class="inspect-detail__key" />
+                            <ui:Label name="inspect-detail-severity" text="—" class="inspect-detail__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="inspect-detail__row">
+                            <ui:Label text="问题代码" class="inspect-detail__key" />
+                            <ui:Label name="inspect-detail-code" text="—" class="inspect-detail__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="inspect-detail__row">
+                            <ui:Label text="位置" class="inspect-detail__key" />
+                            <ui:Label name="inspect-detail-location" text="—" class="inspect-detail__value" />
+                        </ui:VisualElement>
+                        <ui:Label text="问题描述" class="inspect-detail__sublabel" />
+                        <ui:ScrollView class="inspect-detail__scroll">
+                            <ui:Label name="inspect-detail-message" text="请选择一条问题查看详情。" class="inspect-detail__message" />
+                        </ui:ScrollView>
+                    </ui:VisualElement>
+                </ui:VisualElement>
+            </ui:VisualElement>
+
+            <ui:VisualElement name="repair-card" class="card card--repair">
+                <ui:VisualElement class="card__header repair-header">
+                    <ui:Label text="模型自动修复（OBJ）" class="card__title" />
+                    <ui:Label name="repair-model-name" text="未选择模型" class="card__meta repair-model-name" />
+                    <ui:Label name="repair-status" text="未选择模型" class="repair-status repair-state--muted" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-topline">
+                    <ui:Label name="repair-hint" text="请在左侧文件列表中选择一个 OBJ 模型文件后再进行自动修复。" class="repair-hint" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-controls">
+                    <ui:Label text="修复规则" class="repair-row__key repair-row__key--inline" />
+                    <ui:Toggle name="repair-rule-vertices" label="删除未使用顶点" class="repair-check" />
+                    <ui:Toggle name="repair-rule-texcoords" label="删除未使用 UV" class="repair-check" />
+                    <ui:Toggle name="repair-rule-normals" label="删除未使用法线" class="repair-check" />
+                    <ui:Label name="repair-rule-note" text="修改规则或输出路径会使旧预览失效" class="repair-note" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-output-row">
+                    <ui:Label text="输出路径" class="repair-row__key" />
+                    <ui:Label name="repair-output-path" text="尚未选择输出路径" class="repair-output-path" />
+                    <ui:Button name="btn-repair-choose-output" text="选择输出路径…" class="btn btn--secondary btn--small repair-button" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-error-row">
+                    <ui:Label name="repair-output-error" text="" class="repair-error" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-actions-row">
+                    <ui:Button name="btn-repair-preview" text="生成修复预览" class="btn btn--secondary btn--small repair-button" />
+                    <ui:Button name="btn-repair-execute" text="执行修复" class="btn btn--primary btn--small repair-button" />
+                    <ui:Label name="repair-action-note" text="预览只读；确认预览有效后才能执行修复。" class="repair-note" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-panels">
+                    <ui:VisualElement name="repair-preview-panel" class="repair-panel">
+                        <ui:Label text="修复预览" class="repair-panel__title" />
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="源文件" class="repair-row__key" />
+                            <ui:Label name="repair-preview-source" text="—" class="repair-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="输出路径" class="repair-row__key" />
+                            <ui:Label name="repair-preview-output" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="修复前检测" class="repair-row__key" />
+                            <ui:Label name="repair-preview-before" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="预计删除" class="repair-row__key" />
+                            <ui:Label name="repair-preview-total" text="—" class="repair-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="执行判定" class="repair-row__key" />
+                            <ui:Label name="repair-preview-verdict" text="尚未生成修复预览。" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-block">
+                            <ui:Label text="各规则预计删除数量" class="repair-block__label" />
+                            <ui:Label name="repair-preview-rules" text="—" class="repair-block__text" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-block">
+                            <ui:Label text="提示与风险" class="repair-block__label" />
+                            <ui:ScrollView class="repair-warnings-scroll">
+                                <ui:Label name="repair-preview-warnings" text="—" class="repair-block__text" />
+                            </ui:ScrollView>
+                        </ui:VisualElement>
+                    </ui:VisualElement>
+                    <ui:VisualElement name="repair-result-panel" class="repair-panel repair-panel--last">
+                        <ui:Label text="修复结果" class="repair-panel__title" />
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="结果状态" class="repair-row__key" />
+                            <ui:Label name="repair-result-status" text="尚未执行修复" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="输出文件" class="repair-row__key" />
+                            <ui:Label name="repair-result-output" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="检测对比" class="repair-row__key" />
+                            <ui:Label name="repair-result-reports" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="重新验证" class="repair-row__key" />
+                            <ui:Label name="repair-result-verified" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="失败原因" class="repair-row__key" />
+                            <ui:Label name="repair-result-reason" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="输出清理" class="repair-row__key" />
+                            <ui:Label name="repair-result-cleanup" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-block">
+                            <ui:Label text="实际删除数量" class="repair-block__label" />
+                            <ui:Label name="repair-result-rules" text="—" class="repair-block__text" />
+                        </ui:VisualElement>
+                    </ui:VisualElement>
+                </ui:VisualElement>
+            </ui:VisualElement>
+
+            <ui:VisualElement class="card card--actions">
+                <ui:VisualElement class="card__header">
+                    <ui:Label text="修复操作" class="card__title" />
+                    <ui:Label name="action-status" text="任务前自动复检原文件 · 当前为界面占位，不会修改任何文件" class="card__meta action-status" />
+                </ui:VisualElement>
+                <ui:VisualElement class="action-row">
+                    <ui:VisualElement class="action-item">
+                        <ui:Label text="材质与贴图路径修复" class="action-item__name" />
+                        <ui:Label text="修复丢失的材质引用与贴图路径。" class="action-item__desc" />
+                        <ui:Button text="修复材质路径" class="btn btn--secondary js-placeholder-action" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="action-item action-item--last">
+                        <ui:Label text="动画数据清理" class="action-item__name" />
+                        <ui:Label text="移除无效动画曲线与冗余关键帧。" class="action-item__desc" />
+                        <ui:Button text="优化动画数据" class="btn btn--secondary js-placeholder-action" />
+                    </ui:VisualElement>
+                </ui:VisualElement>
+            </ui:VisualElement>
+        </ui:VisualElement>
+    </ui:ScrollView>
+</ui:UXML>

@@ -1,0 +1,15 @@
+# 未使用 UV：开头(#0)、中间(#2)、末尾(#4)
+mtllib repair_texcoord.mtl
+o MeshB
+v 0 0 0
+v 1 0 0
+v 0 1 0
+vt 9 9
+vt 0 0
+vt 8 8
+vt 1 0
+vt 7 7
+vt 0 1
+vn 0 0 1
+usemtl mat_a
+f 1/2/1 2/4/1 3/6/1

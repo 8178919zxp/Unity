@@ -1,0 +1,10 @@
+# 未知指令样例
+v 0 0 0
+v 1 0 0
+v 0 1 0
+s 1
+s off
+vp 0 0 0
+l 1 2
+custom_directive foo bar
+f 1 2 3

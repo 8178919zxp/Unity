@@ -1,0 +1,107 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements" xmlns:uie="UnityEditor.UIElements" editor-extension-mode="False">
+    <Style src="../USS/Main.uss" />
+    <Style src="../USS/Modules.uss" />
+    <ui:VisualElement name="app-root" class="app-root">
+        <ui:VisualElement name="top-bar" class="top-bar">
+            <ui:VisualElement class="brand">
+                <ui:VisualElement class="brand__mark">
+                    <ui:Label text="AR" class="brand__mark-text" />
+                </ui:VisualElement>
+                <ui:Label text="素材修复工具" class="brand__name" />
+                <ui:Label text="界面原型" class="brand__tag" />
+            </ui:VisualElement>
+            <ui:VisualElement class="menu-bar">
+                <ui:Button name="menu-file" text="文件" class="menu-trigger" />
+                <ui:Button name="menu-edit" text="编辑" class="menu-trigger" />
+                <ui:Button name="menu-view" text="视图" class="menu-trigger" />
+                <ui:Button name="menu-tools" text="工具" class="menu-trigger" />
+                <ui:Button name="menu-help" text="帮助" class="menu-trigger" />
+            </ui:VisualElement>
+            <ui:VisualElement class="top-bar__spacer" />
+            <ui:VisualElement class="status-pill">
+                <ui:VisualElement class="status-dot" />
+                <ui:Label text="本地离线" class="status-pill__text" />
+            </ui:VisualElement>
+            <ui:Label name="version-label" text="V0.1.0" class="version-label" />
+        </ui:VisualElement>
+
+        <ui:VisualElement class="main-area">
+            <ui:VisualElement name="sidebar" class="sidebar">
+                <ui:Label text="功能模块" class="sidebar__caption" />
+                <ui:Button name="nav-model" class="nav-item">
+                    <ui:VisualElement class="nav-item__badge">
+                        <ui:Label text="3D" class="nav-item__badge-text" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="nav-item__texts">
+                        <ui:Label text="3D 模型" class="nav-item__title" />
+                        <ui:Label text="模型与动画" class="nav-item__subtitle" />
+                    </ui:VisualElement>
+                </ui:Button>
+                <ui:Button name="nav-audio" class="nav-item">
+                    <ui:VisualElement class="nav-item__badge">
+                        <ui:Label text="AUD" class="nav-item__badge-text" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="nav-item__texts">
+                        <ui:Label text="音频处理" class="nav-item__title" />
+                        <ui:Label text="波形与编码" class="nav-item__subtitle" />
+                    </ui:VisualElement>
+                </ui:Button>
+                <ui:Button name="nav-image" class="nav-item">
+                    <ui:VisualElement class="nav-item__badge">
+                        <ui:Label text="IMG" class="nav-item__badge-text" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="nav-item__texts">
+                        <ui:Label text="图片处理" class="nav-item__title" />
+                        <ui:Label text="贴图与通道" class="nav-item__subtitle" />
+                    </ui:VisualElement>
+                </ui:Button>
+                <ui:Button name="nav-skybox" class="nav-item">
+                    <ui:VisualElement class="nav-item__badge">
+                        <ui:Label text="SKY" class="nav-item__badge-text" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="nav-item__texts">
+                        <ui:Label text="天空盒处理" class="nav-item__title" />
+                        <ui:Label text="六面与全景" class="nav-item__subtitle" />
+                    </ui:VisualElement>
+                </ui:Button>
+                <ui:VisualElement class="sidebar__spacer" />
+                <ui:VisualElement class="sidebar__footer">
+                    <ui:Label text="当前版本" class="sidebar__footer-caption" />
+                    <ui:Label text="V0.1.0 · 界面原型" class="sidebar__footer-value" />
+                    <ui:Label text="尚未接入素材处理算法" class="sidebar__footer-note" />
+                </ui:VisualElement>
+            </ui:VisualElement>
+
+            <ui:VisualElement name="workspace" class="workspace">
+                <ui:VisualElement name="workspace-host" class="workspace__host" />
+            </ui:VisualElement>
+        </ui:VisualElement>
+
+        <ui:VisualElement name="log-panel" class="log-panel">
+            <ui:VisualElement class="log-header">
+                <ui:VisualElement class="log-title-group">
+                    <ui:Label text="操作日志" class="log-title" />
+                    <ui:Label name="log-count" text="共 0 条" class="log-count" />
+                </ui:VisualElement>
+                <ui:VisualElement class="log-header__spacer" />
+                <ui:Button name="btn-clear-log" text="清空日志" class="btn btn--ghost btn--small" />
+            </ui:VisualElement>
+            <ui:VisualElement class="log-columns">
+                <ui:Label text="时间" class="log-cell log-cell--time" />
+                <ui:Label text="类型" class="log-cell log-cell--category" />
+                <ui:Label text="操作内容" class="log-cell log-cell--message" />
+                <ui:Label text="结果" class="log-cell log-cell--result" />
+            </ui:VisualElement>
+            <ui:VisualElement class="log-body">
+                <ui:ScrollView name="log-scroll" class="log-scroll" />
+                <ui:Label name="log-empty" text="暂无操作日志" class="log-empty hidden" />
+            </ui:VisualElement>
+        </ui:VisualElement>
+
+        <ui:VisualElement name="menu-dismiss-layer" class="menu-dismiss-layer hidden" />
+        <ui:VisualElement name="menu-popup" class="menu-popup hidden">
+            <ui:Label name="menu-popup-title" text="文件" class="menu-popup__title" />
+            <ui:VisualElement name="menu-popup-items" class="menu-popup__items" />
+        </ui:VisualElement>
+    </ui:VisualElement>
+</ui:UXML>

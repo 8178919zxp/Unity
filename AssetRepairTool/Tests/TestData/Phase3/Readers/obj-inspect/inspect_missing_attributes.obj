@@ -1,0 +1,5 @@
+# 模型整体缺少 vt 与 vn（OBJ 允许，应为 Warning 而不是 Error）
+v 0 0 0
+v 1 0 0
+v 0 1 0
+f 1 2 3
