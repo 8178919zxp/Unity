@@ -5,6 +5,8 @@
 > 基线提交：`f2e4c5f`（S2 第一步：OBJ 只读解析原型）  
 > 前序文档：`Docs/05_第四阶段技术准备与方案.md`、`Docs/07_第四阶段_S1_模型域统一接口说明.md`、`Docs/08_第四阶段_S2_OBJ只读解析原型说明.md`  
 > 日期：2026-12-30
+>
+> **验收补充**：2026-12-30 11:41 桌面解锁后已在最终构建上补跑原有 35 项界面回归，**35/35 通过**（见 §6.4；本轮未修改任何业务代码）。
 
 ---
 
@@ -142,6 +144,10 @@ OBJ 材质顺序由 `usemtl` 首次出现顺序决定。写出某一面的材质
 |---|---|
 | `Docs/09_第四阶段_S2_OBJ写入与读写往返说明.md` | 本文档 |
 | `Docs/screenshots/phase4-s2/reader-selftest-s2-write.json` | 本步骤全量自测结果（`passed=514, failed=0, logEntries=113`） |
+| `Docs/screenshots/phase4-s2/write-regression-ui-checks.json` | 最终构建 35 项界面回归检查结果（35 项全部通过，含补充验收复跑） |
+| `Docs/screenshots/phase4-s2/write-regression-player-1600x900.log` | 1600×900 独立构建回归 Player 日志（无异常，预览纹理 4 次加载 / 4 次释放） |
+| `Docs/screenshots/phase4-s2/write-regression-player-1920x1080.log` | 1920×1080 独立构建回归 Player 日志（无异常/警告） |
+| `Docs/screenshots/phase4-s2/write-build-startup-player.log` | 首次尝试回归时的独立程序启动日志（保留为锁屏中断的现场记录） |
 
 ### 未修改
 
@@ -189,15 +195,21 @@ OBJ 材质顺序由 `usemtl` 首次出现顺序决定。写出某一面的材质
 - 45 个原始夹具、8 个 WAV 边界夹具、18 个 OBJ 夹具 SHA-256 前后完全一致；
 - `AssetRepairTool` 与 `AssetRepairTool-MCP-Test` 的 `Assets/Scenes/Smoke.unity` SHA-256 仍为 `95e9a7f4e273c825…`；原始验收工程与 MCP 测试副本未被修改。
 
-### 6.4 独立构建界面回归（当前受阻，待补跑）
+### 6.4 独立构建界面回归（35/35 通过）
 
-本次在最终构建上执行原有 35 项界面回归时，Windows 桌面会话已进入锁屏状态（`LogonUI.exe` / `LockApp.exe` 运行，桌面显示锁屏界面），自动化驱动无法将真实鼠标点击送达独立程序与原生文件对话框。已确认的现象：
+**首次尝试（环境问题中断）**：最终构建完成后首次执行回归时，Windows 桌面会话处于锁屏状态（`LogonUI.exe` / `LockApp.exe` 运行），真实鼠标点击无法送达独立程序与原生文件对话框。当时独立程序已正常启动并创建 `素材修复工具` 主窗口（客户区 `1600×900`），随后在打开原生对话框处中止。该中断属于桌面锁屏造成的环境问题，不是代码或构建问题；未因该问题修改任何业务代码。
 
-- 独立程序可正常启动并创建 `素材修复工具` 主窗口，客户区 `1600×900`（启动检查 2 项 PASS）；
-- 随后点击「导入文件」未能打开原生对话框，脚本中止（`原生对话框已打开：选择 3D 模型文件` 失败）；
-- 本步骤**未修改任何 UI 代码与运行时导入/预览/门禁流程**，`Write` 当前未被 UI 调用；S2 第一步构建的 35 项回归为 35/35 通过（`Docs/screenshots/phase4-s2/phase3-regression-ui-checks.json`）。
+**补充验收（桌面解锁后复跑）**：
 
-**该项在解锁桌面后必须补跑**（脚本：`.workbuddy\ui_verify\verify_s2_write_regression.py`，输出目录 `screenshots\phase4-s2-write-reg`），在通过前不视为已完成验收。
+- 环境确认：Windows 桌面已解锁，可正常截图并接收鼠标/键盘输入；Git 提交保持 `c633ab9`，工作区干净，运行前无残留 `AssetRepairTool` 进程。
+- 脚本：`cd D:\WorkBuddyprojects\Unity_project\.workbuddy\ui_verify && python verify_s2_write_regression.py`
+- 结果：脚本退出码 **0**，输出 `ALL_CHECKS_PASSED 35`；`ui-checks.json` 中 **35 项检查全部 `ok=true`、0 项失败**。
+- 覆盖内容：独立程序启动与主窗口（1600×900 / 1920×1080）、四个模块原生文件对话框导入、3D 列表选中/移除、窗口缩放适配、图片 PNG/JPG 预览与 BMP 无预览、800 万像素与 8 MB 限额提示、损坏预览失败不影响导入、重复导入提示、不支持格式提示、音频 WAV 参数与 MP3/Ogg 部分信息、ByteRate 异常、ADPCM 拒绝、天空盒导入、移除/清空与日志记录。
+- 输出：20 张客户端区域截图写入 `screenshots\phase4-s2-write-reg\`（工作区临时验收输出，未纳入仓库）；检查结果与日志归档至 `Docs/screenshots/phase4-s2/`：
+  - `write-regression-ui-checks.json`：35 项检查，35 通过 / 0 失败；
+  - `write-regression-player-1600x900.log`（2324 字节）：`[ImagePreview] loaded=4`、`released=4`，仅 1 条预期内的解码失败警告（`img_png_header_only_100x80.png`），**无 `Exception` / `NullReference` / `MissingReference`**；
+  - `write-regression-player-1920x1080.log`（1710 字节）：无异常与警告。
+- 回归后校验：45 个原始夹具、8 个 WAV 边界夹具、18 个 OBJ 夹具 SHA-256 前后完全一致；`AssetRepairTool` 与 `AssetRepairTool-MCP-Test` 的 `Smoke.unity` 仍为 `95e9a7f4e273c825…`；无残留测试进程；工作区仅有本轮文档与证据文件变更。
 
 ---
 
