@@ -37,6 +37,7 @@ namespace AssetRepairTool.UI
         private ModelInspectionService _modelInspectionService;
         private ModelRepairService _modelRepairService;
         private ImageRepairService _imageRepairService;
+        private AudioRepairService _audioRepairService;
         private IFileSavePicker _fileSavePicker;
         private IFileRecheckService _recheckService;
         private NavigationBar _navigation;
@@ -127,6 +128,8 @@ namespace AssetRepairTool.UI
                 _taskGate,
                 _recheckService,
                 ImageRepairRuleRegistry.CreateDefault());
+            // 音频模块组合根：WAV 结构检测 + 长度字段修复，共用同一门禁/复检/日志。
+            _audioRepairService = new AudioRepairService(_logging, _taskGate, _recheckService);
             _fileSavePicker = FilePickerFactory.CreateSavePicker();
 
             // 2. 日志面板：订阅日志服务事件，负责日志的显示、滚动和清空。
@@ -181,7 +184,8 @@ namespace AssetRepairTool.UI
                 _modelRepairService,
                 _fileSavePicker,
                 _recheckService));
-            RegisterPage(new AudioPageController(_audioPageTemplate, _logging, _assetService, _taskGate));
+            RegisterPage(new AudioPageController(_audioPageTemplate, _logging, _assetService, _taskGate,
+                _audioRepairService, _fileSavePicker, _recheckService));
             RegisterPage(new ImagePageController(_imagePageTemplate, _logging, _assetService, _taskGate,
                 _imageRepairService, _fileSavePicker, _recheckService));
             RegisterPage(new SkyboxPageController(_skyboxPageTemplate, _logging, _assetService, _taskGate));

@@ -4,10 +4,10 @@
             <ui:VisualElement class="page-header">
                 <ui:VisualElement class="page-header__titles">
                     <ui:Label text="音频处理" class="page-title" />
-                    <ui:Label text="管理音频素材；当前阶段 WAV 解析头部参数，MP3 / OGG / FLAC 仅读取基础文件信息。" class="page-subtitle" />
+                    <ui:Label text="管理音频素材；WAV 支持 RIFF 结构检测与安全长度字段修复，MP3 / OGG / FLAC 仅读取基础文件信息。" class="page-subtitle" />
                 </ui:VisualElement>
                 <ui:VisualElement class="page-header__actions">
-                    <ui:Label text="只读导入" class="phase-chip" />
+                    <ui:Label text="检测 + 修复" class="phase-chip" />
                     <ui:Button name="btn-import" text="＋ 导入音频文件" class="btn btn--primary" />
                 </ui:VisualElement>
             </ui:VisualElement>
@@ -115,25 +115,118 @@
                 </ui:VisualElement>
             </ui:VisualElement>
 
+            <ui:VisualElement name="audio-inspection-card" class="card card--inspection">
+                <ui:VisualElement class="card__header inspect-header">
+                    <ui:Label text="WAV 结构检测" class="card__title" />
+                    <ui:Label name="aud-inspect-name" text="未选择音频" class="card__meta inspect-model-name" />
+                    <ui:Button name="btn-audio-inspect" text="检测音频" class="btn btn--primary btn--small inspect-button" />
+                </ui:VisualElement>
+                <ui:VisualElement class="inspect-topline">
+                    <ui:Label name="aud-inspect-status" text="尚未检测" class="inspect-status inspect-state--muted" />
+                    <ui:Label name="aud-inspect-message" text="选择一个 WAV 文件后点击“检测音频”；其他格式仅展示基础信息状态。" class="inspect-message" />
+                </ui:VisualElement>
+                <ui:VisualElement class="inspect-body">
+                    <ui:VisualElement class="inspect-list-panel">
+                        <ui:ScrollView class="inspect-detail__scroll">
+                            <ui:VisualElement name="aud-issue-list" class="inspect-issue-list" />
+                        </ui:ScrollView>
+                    </ui:VisualElement>
+                    <ui:VisualElement class="inspect-detail">
+                        <ui:Label text="说明" class="inspect-detail__title" />
+                        <ui:ScrollView class="inspect-detail__scroll">
+                            <ui:Label name="aud-inspect-note" text="检测范围：RIFF/WAVE 标识、块链边界与长度、fmt / data 关键块、截断与长度字段异常。不解码音频样本。" class="inspect-detail__message" />
+                        </ui:ScrollView>
+                    </ui:VisualElement>
+                </ui:VisualElement>
+            </ui:VisualElement>
+
+            <ui:VisualElement name="audio-repair-card" class="card card--repair">
+                <ui:VisualElement class="card__header repair-header">
+                    <ui:Label text="WAV 长度字段修复" class="card__title" />
+                    <ui:Label name="aud-repair-name" text="未选择音频" class="card__meta repair-model-name" />
+                    <ui:Label name="aud-repair-status" text="未选择音频" class="repair-status repair-state--muted" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-topline">
+                    <ui:Label text="仅在 RIFF 块链与 PCM 参数自洽时修正 4 字节长度字段；音频样本逐字节保持不变，源文件只读。" class="repair-hint" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-controls">
+                    <ui:Label text="修复规则" class="repair-row__key repair-row__key--inline" />
+                    <ui:Toggle name="aud-rule-data" label="修正 data 块长度" class="repair-check" />
+                    <ui:Toggle name="aud-rule-riff" label="修正 RIFF 大小字段" class="repair-check" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-output-row">
+                    <ui:Label text="输出路径" class="repair-row__key" />
+                    <ui:Label name="aud-output-path" text="尚未选择输出路径" class="repair-output-path" />
+                    <ui:Button name="btn-audio-choose-output" text="选择输出路径…" class="btn btn--secondary btn--small repair-button" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-error-row">
+                    <ui:Label name="aud-error" text="" class="repair-error" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-actions-row">
+                    <ui:Button name="btn-audio-preview" text="生成修复预览" class="btn btn--secondary btn--small repair-button" />
+                    <ui:Button name="btn-audio-execute" text="执行修复" class="btn btn--primary btn--small repair-button" />
+                    <ui:Label text="预览只读；确认预览有效后才能执行修复。" class="repair-note" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-panels">
+                    <ui:VisualElement class="repair-panel">
+                        <ui:Label text="修复预览" class="repair-panel__title" />
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="输出路径" class="repair-row__key" />
+                            <ui:Label name="aud-preview-output" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="修复前检测" class="repair-row__key" />
+                            <ui:Label name="aud-preview-before" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="执行判定" class="repair-row__key" />
+                            <ui:Label name="aud-preview-verdict" text="尚未生成修复预览。" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-block">
+                            <ui:Label text="计划规则" class="repair-block__label" />
+                            <ui:Label name="aud-preview-rules" text="—" class="repair-block__text" />
+                        </ui:VisualElement>
+                    </ui:VisualElement>
+                    <ui:VisualElement class="repair-panel repair-panel--last">
+                        <ui:Label text="修复结果" class="repair-panel__title" />
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="结果状态" class="repair-row__key" />
+                            <ui:Label name="aud-result-status" text="尚未执行修复" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="输出文件" class="repair-row__key" />
+                            <ui:Label name="aud-result-output" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="写后重新检测" class="repair-row__key" />
+                            <ui:Label name="aud-result-verified" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="失败原因" class="repair-row__key" />
+                            <ui:Label name="aud-result-reason" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="输出清理" class="repair-row__key" />
+                            <ui:Label name="aud-result-cleanup" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                    </ui:VisualElement>
+                </ui:VisualElement>
+            </ui:VisualElement>
+
             <ui:VisualElement class="card card--actions">
                 <ui:VisualElement class="card__header">
-                    <ui:Label text="修复操作" class="card__title" />
-                    <ui:Label name="action-status" text="任务前自动复检原文件 · 当前为界面占位，不会修改任何文件" class="card__meta action-status" />
+                    <ui:Label text="其它操作（占位）" class="card__title" />
+                    <ui:Label name="action-status" text="任务前自动复检原文件 · 以下功能尚未实现，不会修改任何文件" class="card__meta action-status" />
                 </ui:VisualElement>
                 <ui:VisualElement class="action-row">
                     <ui:VisualElement class="action-item">
-                        <ui:Label text="音频完整性检测" class="action-item__name" />
-                        <ui:Label text="检查文件头、数据块与时长是否异常。" class="action-item__desc" />
-                        <ui:Button text="检测音频完整性" class="btn btn--secondary js-placeholder-action" />
-                    </ui:VisualElement>
-                    <ui:VisualElement class="action-item">
                         <ui:Label text="截断与损坏修复" class="action-item__name" />
-                        <ui:Label text="尝试恢复截断的音频数据与索引。" class="action-item__desc" />
+                        <ui:Label text="恢复丢失的音频采样数据（暂未实现，无法无损恢复）。" class="action-item__desc" />
                         <ui:Button text="修复音频截断" class="btn btn--secondary js-placeholder-action" />
                     </ui:VisualElement>
                     <ui:VisualElement class="action-item action-item--last">
                         <ui:Label text="采样率统一" class="action-item__name" />
-                        <ui:Label text="按目标采样率重新编码音频素材。" class="action-item__desc" />
+                        <ui:Label text="按目标采样率重新编码音频素材（暂未实现）。" class="action-item__desc" />
                         <ui:Button text="统一采样率" class="btn btn--secondary js-placeholder-action" />
                     </ui:VisualElement>
                 </ui:VisualElement>
