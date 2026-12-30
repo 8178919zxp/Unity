@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using AssetRepairTool.Core;
 using AssetRepairTool.Import;
+using AssetRepairTool.Images;
 using AssetRepairTool.Logging;
 using AssetRepairTool.Model;
 using AssetRepairTool.Modules;
@@ -35,6 +36,7 @@ namespace AssetRepairTool.UI
         private AssetTaskGate _taskGate;
         private ModelInspectionService _modelInspectionService;
         private ModelRepairService _modelRepairService;
+        private ImageRepairService _imageRepairService;
         private IFileSavePicker _fileSavePicker;
         private IFileRecheckService _recheckService;
         private NavigationBar _navigation;
@@ -119,6 +121,12 @@ namespace AssetRepairTool.UI
                 _recheckService,
                 modelCodecRegistry,
                 ModelRepairRuleRegistry.CreateDefault());
+            // 图片模块组合根：与模型模块共用统一门禁、复检与保存对话框，注册 3 条安全的结构修复规则。
+            _imageRepairService = new ImageRepairService(
+                _logging,
+                _taskGate,
+                _recheckService,
+                ImageRepairRuleRegistry.CreateDefault());
             _fileSavePicker = FilePickerFactory.CreateSavePicker();
 
             // 2. 日志面板：订阅日志服务事件，负责日志的显示、滚动和清空。
@@ -174,7 +182,8 @@ namespace AssetRepairTool.UI
                 _fileSavePicker,
                 _recheckService));
             RegisterPage(new AudioPageController(_audioPageTemplate, _logging, _assetService, _taskGate));
-            RegisterPage(new ImagePageController(_imagePageTemplate, _logging, _assetService, _taskGate));
+            RegisterPage(new ImagePageController(_imagePageTemplate, _logging, _assetService, _taskGate,
+                _imageRepairService, _fileSavePicker, _recheckService));
             RegisterPage(new SkyboxPageController(_skyboxPageTemplate, _logging, _assetService, _taskGate));
         }
 

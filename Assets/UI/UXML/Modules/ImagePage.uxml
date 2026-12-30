@@ -4,10 +4,10 @@
             <ui:VisualElement class="page-header">
                 <ui:VisualElement class="page-header__titles">
                     <ui:Label text="图片处理" class="page-title" />
-                    <ui:Label text="管理图片素材；当前阶段读取格式与像素宽高，并可在限额内预览 PNG / JPG。" class="page-subtitle" />
+                    <ui:Label text="管理图片素材；支持 PNG / JPEG / BMP 结构检测、安全尾部清理与 BMP 文件大小字段修复，并可限额预览。" class="page-subtitle" />
                 </ui:VisualElement>
                 <ui:VisualElement class="page-header__actions">
-                    <ui:Label text="只读导入" class="phase-chip" />
+                    <ui:Label text="检测 + 修复" class="phase-chip" />
                     <ui:Button name="btn-import" text="＋ 导入图片文件" class="btn btn--primary" />
                 </ui:VisualElement>
             </ui:VisualElement>
@@ -20,7 +20,7 @@
                         <ui:Button name="btn-clear-list" text="清空列表" class="btn btn--ghost btn--small" />
                     </ui:VisualElement>
                     <ui:VisualElement class="format-hint">
-                        <ui:Label text="支持格式：.png · .jpg · .jpeg · .bmp —— 读取宽高；PNG/JPG 在文件 ≤ 8 MB 且像素 ≤ 800 万时提供预览" class="format-hint__text" />
+                        <ui:Label text="支持格式：.png · .jpg · .jpeg · .bmp —— 结构检测与修复上限 64 MB；PNG/JPG 在文件 ≤ 8 MB 且像素 ≤ 800 万时提供预览" class="format-hint__text" />
                     </ui:VisualElement>
                     <ui:VisualElement class="table-head">
                         <ui:Label text="文件名" class="table-head__cell table-head__cell--name" />
@@ -83,25 +83,186 @@
                 </ui:VisualElement>
             </ui:VisualElement>
 
+            <ui:VisualElement name="image-inspection-card" class="card card--inspection">
+                <ui:VisualElement class="card__header inspect-header">
+                    <ui:Label text="图片结构检测" class="card__title" />
+                    <ui:Label name="img-inspect-name" text="未选择图片" class="card__meta inspect-model-name" />
+                    <ui:Button name="btn-image-inspect" text="检测图片" class="btn btn--primary btn--small inspect-button" />
+                </ui:VisualElement>
+                <ui:VisualElement class="inspect-topline">
+                    <ui:Label name="img-inspect-status" text="尚未检测" class="inspect-status inspect-state--muted" />
+                    <ui:Label name="img-inspect-message" text="请选择一张 PNG / JPEG / BMP 图片后点击“检测图片”。" class="inspect-message" />
+                </ui:VisualElement>
+                <ui:VisualElement class="inspect-summary">
+                    <ui:VisualElement class="inspect-count inspect-count--error">
+                        <ui:Label text="Error" class="inspect-count__label" />
+                        <ui:Label name="img-inspect-error-count" text="0" class="inspect-count__value inspect-count__value--error" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="inspect-count inspect-count--warning">
+                        <ui:Label text="Warning" class="inspect-count__label" />
+                        <ui:Label name="img-inspect-warning-count" text="0" class="inspect-count__value inspect-count__value--warning" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="inspect-count inspect-count--info">
+                        <ui:Label text="Info" class="inspect-count__label" />
+                        <ui:Label name="img-inspect-info-count" text="0" class="inspect-count__value inspect-count__value--info" />
+                    </ui:VisualElement>
+                    <ui:VisualElement class="inspect-conclusion">
+                        <ui:Label text="检测结论" class="inspect-conclusion__label" />
+                        <ui:Label name="img-inspect-conclusion" text="尚未检测" class="inspect-conclusion__value inspect-state--muted" />
+                    </ui:VisualElement>
+                </ui:VisualElement>
+                <ui:VisualElement class="inspect-toolbar">
+                    <ui:Label text="筛选" class="inspect-toolbar__label" />
+                    <ui:Button name="btn-img-filter-all" text="全部" class="inspect-filter inspect-filter--active" />
+                    <ui:Button name="btn-img-filter-error" text="Error" class="inspect-filter" />
+                    <ui:Button name="btn-img-filter-warning" text="Warning" class="inspect-filter" />
+                    <ui:Button name="btn-img-filter-info" text="Info" class="inspect-filter" />
+                    <ui:Label name="img-inspect-filter-count" text="当前筛选：全部 · 0 条" class="inspect-filter-count" />
+                </ui:VisualElement>
+                <ui:VisualElement class="inspect-body">
+                    <ui:VisualElement class="inspect-list-panel">
+                        <ui:VisualElement name="img-inspect-list" class="inspect-issue-list" />
+                        <ui:VisualElement name="img-inspect-empty" class="inspect-empty">
+                            <ui:Label name="img-inspect-empty-text" text="请先选择图片并点击“检测图片”。" class="inspect-empty__text" />
+                        </ui:VisualElement>
+                    </ui:VisualElement>
+                    <ui:VisualElement class="inspect-detail">
+                        <ui:Label text="问题详情" class="inspect-detail__title" />
+                        <ui:VisualElement class="inspect-detail__row">
+                            <ui:Label text="等级" class="inspect-detail__key" />
+                            <ui:Label name="img-detail-severity" text="—" class="inspect-detail__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="inspect-detail__row">
+                            <ui:Label text="问题代码" class="inspect-detail__key" />
+                            <ui:Label name="img-detail-code" text="—" class="inspect-detail__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="inspect-detail__row">
+                            <ui:Label text="位置" class="inspect-detail__key" />
+                            <ui:Label name="img-detail-location" text="—" class="inspect-detail__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="inspect-detail__row">
+                            <ui:Label text="处理方式" class="inspect-detail__key" />
+                            <ui:Label name="img-detail-disposition" text="—" class="inspect-detail__value" />
+                        </ui:VisualElement>
+                        <ui:Label text="问题原因" class="inspect-detail__sublabel" />
+                        <ui:ScrollView class="inspect-detail__scroll">
+                            <ui:Label name="img-detail-message" text="请选择一条问题查看原因。" class="inspect-detail__message" />
+                        </ui:ScrollView>
+                    </ui:VisualElement>
+                </ui:VisualElement>
+            </ui:VisualElement>
+
+            <ui:VisualElement name="image-repair-card" class="card card--repair">
+                <ui:VisualElement class="card__header repair-header">
+                    <ui:Label text="图片结构修复" class="card__title" />
+                    <ui:Label name="img-repair-name" text="未选择图片" class="card__meta repair-model-name" />
+                    <ui:Label name="img-repair-status" text="未选择图片" class="repair-status repair-state--muted" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-topline">
+                    <ui:Label name="img-repair-hint" text="检测通过后选择规则与输出路径，生成预览并执行修复；源文件保持只读。" class="repair-hint" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-controls">
+                    <ui:Label text="修复规则" class="repair-row__key repair-row__key--inline" />
+                    <ui:Toggle name="img-rule-png" label="清理 PNG 尾部数据" class="repair-check" />
+                    <ui:Toggle name="img-rule-jpeg" label="清理 JPEG 尾部数据" class="repair-check" />
+                    <ui:Toggle name="img-rule-bmp" label="修正 BMP bfSize" class="repair-check" />
+                    <ui:Label name="img-rule-note" text="修改规则或输出路径会使旧预览失效" class="repair-note" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-output-row">
+                    <ui:Label text="输出路径" class="repair-row__key" />
+                    <ui:Label name="img-repair-output-path" text="尚未选择输出路径" class="repair-output-path" />
+                    <ui:Button name="btn-img-choose-output" text="选择输出路径…" class="btn btn--secondary btn--small repair-button" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-error-row">
+                    <ui:Label name="img-repair-error" text="" class="repair-error" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-actions-row">
+                    <ui:Button name="btn-img-preview" text="生成修复预览" class="btn btn--secondary btn--small repair-button" />
+                    <ui:Button name="btn-img-execute" text="执行修复" class="btn btn--primary btn--small repair-button" />
+                    <ui:Label name="img-repair-action-note" text="预览只读；确认预览有效后才能执行修复。" class="repair-note" />
+                </ui:VisualElement>
+                <ui:VisualElement class="repair-panels">
+                    <ui:VisualElement class="repair-panel">
+                        <ui:Label text="修复预览" class="repair-panel__title" />
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="源文件" class="repair-row__key" />
+                            <ui:Label name="img-preview-source" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="输出路径" class="repair-row__key" />
+                            <ui:Label name="img-preview-output" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="修复前检测" class="repair-row__key" />
+                            <ui:Label name="img-preview-before" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="预计输出" class="repair-row__key" />
+                            <ui:Label name="img-preview-size" text="—" class="repair-row__value" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="执行判定" class="repair-row__key" />
+                            <ui:Label name="img-preview-verdict" text="尚未生成修复预览。" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-block">
+                            <ui:Label text="计划规则" class="repair-block__label" />
+                            <ui:Label name="img-preview-rules" text="—" class="repair-block__text" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-block">
+                            <ui:Label text="提示与风险" class="repair-block__label" />
+                            <ui:ScrollView class="repair-warnings-scroll">
+                                <ui:Label name="img-preview-warnings" text="—" class="repair-block__text" />
+                            </ui:ScrollView>
+                        </ui:VisualElement>
+                    </ui:VisualElement>
+                    <ui:VisualElement class="repair-panel repair-panel--last">
+                        <ui:Label text="修复结果" class="repair-panel__title" />
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="结果状态" class="repair-row__key" />
+                            <ui:Label name="img-result-status" text="尚未执行修复" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="输出文件" class="repair-row__key" />
+                            <ui:Label name="img-result-output" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="检测对比" class="repair-row__key" />
+                            <ui:Label name="img-result-reports" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="写后验证" class="repair-row__key" />
+                            <ui:Label name="img-result-verified" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="失败原因" class="repair-row__key" />
+                            <ui:Label name="img-result-reason" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-kv-row">
+                            <ui:Label text="输出清理" class="repair-row__key" />
+                            <ui:Label name="img-result-cleanup" text="—" class="repair-row__value repair-row__value--wrap" />
+                        </ui:VisualElement>
+                        <ui:VisualElement class="repair-block">
+                            <ui:Label text="实际执行规则" class="repair-block__label" />
+                            <ui:Label name="img-result-rules" text="—" class="repair-block__text" />
+                        </ui:VisualElement>
+                    </ui:VisualElement>
+                </ui:VisualElement>
+            </ui:VisualElement>
+
             <ui:VisualElement class="card card--actions">
                 <ui:VisualElement class="card__header">
-                    <ui:Label text="修复操作" class="card__title" />
-                    <ui:Label name="action-status" text="任务前自动复检原文件 · 当前为界面占位，不会修改任何文件" class="card__meta action-status" />
+                    <ui:Label text="其它操作（占位）" class="card__title" />
+                    <ui:Label name="action-status" text="任务前自动复检原文件 · 以下功能尚未实现，不会修改任何文件" class="card__meta action-status" />
                 </ui:VisualElement>
                 <ui:VisualElement class="action-row">
                     <ui:VisualElement class="action-item">
-                        <ui:Label text="损坏图片修复" class="action-item__name" />
-                        <ui:Label text="检测并尝试恢复头部或数据损坏的图片。" class="action-item__desc" />
-                        <ui:Button text="修复损坏图片" class="btn btn--secondary js-placeholder-action" />
-                    </ui:VisualElement>
-                    <ui:VisualElement class="action-item">
                         <ui:Label text="格式转换" class="action-item__name" />
-                        <ui:Label text="按目标格式重新编码图片文件。" class="action-item__desc" />
+                        <ui:Label text="按目标格式重新编码图片文件（暂未实现）。" class="action-item__desc" />
                         <ui:Button text="转换图片格式" class="btn btn--secondary js-placeholder-action" />
                     </ui:VisualElement>
                     <ui:VisualElement class="action-item action-item--last">
                         <ui:Label text="元数据清理" class="action-item__name" />
-                        <ui:Label text="移除 EXIF 等冗余元数据并压缩体积。" class="action-item__desc" />
+                        <ui:Label text="移除 EXIF 等冗余元数据并压缩体积（暂未实现）。" class="action-item__desc" />
                         <ui:Button text="移除冗余元数据" class="btn btn--secondary js-placeholder-action" />
                     </ui:VisualElement>
                 </ui:VisualElement>

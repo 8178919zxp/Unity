@@ -26,7 +26,7 @@ namespace AssetRepairTool.EditorTools
     /// 可通过 ASSET_REPAIR_TEST_DIR 显式指定其他夹具目录。
     /// 结果写入 Editor 日志，并可通过 ASSET_REPAIR_TEST_OUT 导出 JSON。
     /// </summary>
-    public static class ReaderSelfTest
+    public static partial class ReaderSelfTest
     {
         [Serializable]
         private sealed class TestSummary
@@ -116,6 +116,7 @@ namespace AssetRepairTool.EditorTools
                 TestS3Batch3RepeatedSelectionController();
                 TestS3Batch4ParserDiagnostics();
                 TestS3Batch4GeometryIndexDefense();
+                TestImageModule();
 
                 Check(changedModules.Contains(ModuleType.Model3D), "Model3D 列表变更事件应被触发");
                 Check(changedModules.Contains(ModuleType.Audio), "Audio 列表变更事件应被触发");
