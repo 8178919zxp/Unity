@@ -118,6 +118,7 @@ namespace AssetRepairTool.EditorTools
                 TestS3Batch4GeometryIndexDefense();
                 TestImageModule();
                 TestAudioModule();
+               TestSkyboxModule();
 
                 Check(changedModules.Contains(ModuleType.Model3D), "Model3D 列表变更事件应被触发");
                 Check(changedModules.Contains(ModuleType.Audio), "Audio 列表变更事件应被触发");
