@@ -271,6 +271,37 @@ namespace AssetRepairTool.Services
             return true;
         }
 
+        /// <summary>按原始路径查询对应的快照文件路径（未纳入快照时返回 false）。</summary>
+        public bool TryGetSnapshotPath(string originalPath, out string snapshotPath)
+        {
+            snapshotPath = null;
+            if (string.IsNullOrWhiteSpace(originalPath))
+            {
+                return false;
+            }
+
+            string full;
+            try
+            {
+                full = Path.GetFullPath(originalPath);
+            }
+            catch (Exception)
+            {
+                full = originalPath;
+            }
+
+            for (int i = 0; i < _files.Count; i++)
+            {
+                if (string.Equals(_files[i].OriginalPath, full, StringComparison.OrdinalIgnoreCase))
+                {
+                    snapshotPath = _files[i].SnapshotPath;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         /// <summary>校验活源文件（OBJ 及纳入的 MTL）是否仍与快照基线哈希一致。</summary>
         public bool VerifyLiveUnchanged(out string changedPath, out string error)
         {

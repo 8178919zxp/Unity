@@ -368,18 +368,35 @@ namespace AssetRepairTool.Model
             private readonly List<string> _materialLibraries = new List<string>();
             private readonly List<string> _warnings = new List<string>();
             private readonly List<ModelInspectionIssue> _warningIssues = new List<ModelInspectionIssue>();
+            private readonly List<ModelInspectionIssue> _infoIssues = new List<ModelInspectionIssue>();
             private readonly Dictionary<string, UnknownDirectiveInfo> _unknownByKey =
                 new Dictionary<string, UnknownDirectiveInfo>(StringComparer.OrdinalIgnoreCase);
             private readonly List<UnknownDirectiveInfo> _unknownOrder = new List<UnknownDirectiveInfo>();
 
-            private int _positionExtraCount;
-            private long _positionExtraFirstLine;
+            private int _positionWNonUnitCount;
+            private long _positionWNonUnitFirstLine;
+            private int _positionWUnitCount;
+            private long _positionWUnitFirstLine;
+            private int _positionColorOrExtraCount;
+            private long _positionColorOrExtraFirstLine;
             private int _texCoordShortCount;
             private long _texCoordShortFirstLine;
             private int _texCoordExtraCount;
             private long _texCoordExtraFirstLine;
             private int _normalExtraCount;
             private long _normalExtraFirstLine;
+            private int _smoothingOffCount;
+            private long _smoothingOffFirstLine;
+            private int _smoothingUnsupportedCount;
+            private long _smoothingUnsupportedFirstLine;
+            private int _lineElementCount;
+            private long _lineElementFirstLine;
+            private int _pointElementCount;
+            private long _pointElementFirstLine;
+            private int _rootGroupCount;
+            private long _rootGroupFirstLine;
+            private int _multiGroupNameCount;
+            private long _multiGroupNameFirstLine;
             private bool _warningsMaterialized;
 
             private int _currentObjectIndex = -1;
@@ -464,7 +481,9 @@ namespace AssetRepairTool.Model
                 document.MaterialLibraryReferences.AddRange(_materialLibraries);
                 document.Warnings.AddRange(_warnings);
 
-                var issues = new List<ModelInspectionIssue>(_warningIssues);
+                var issues = new List<ModelInspectionIssue>(_warningIssues.Count + _infoIssues.Count + 1);
+                issues.AddRange(_warningIssues);
+                issues.AddRange(_infoIssues);
                 if (_materialLibraries.Count > 0)
                 {
                     issues.Add(new ModelInspectionIssue(
@@ -526,6 +545,12 @@ namespace AssetRepairTool.Model
                         return ParseMaterialLibrary(remainder, lineNumber);
                     case "usemtl":
                         return ParseUseMaterial(remainder, lineNumber);
+                    case "s":
+                        return ParseSmoothing(remainder, lineNumber);
+                    case "l":
+                        return ParseLineElement(remainder, lineNumber);
+                    case "p":
+                        return ParsePointElement(remainder, lineNumber);
                     default:
                         RecordUnknownDirective(keyword, lineNumber);
                         return null;
@@ -549,12 +574,38 @@ namespace AssetRepairTool.Model
 
                 if (tokens.Length > 3)
                 {
-                    if (_positionExtraCount == 0)
+                    if (tokens.Length == 4)
                     {
-                        _positionExtraFirstLine = lineNumber;
-                    }
+                        // 第 4 个分量按齐次坐标 w 解释：仅 w == 1 与 (x,y,z) 等价（安全规范化）；
+                        // 其余值（非单位 w，或无法解析为有限数值）与顶点颜色（≥5 个分量）均无法无损保留。
+                        if (TryParseFloat(tokens[3], out float w) && w == 1f)
+                        {
+                            if (_positionWUnitCount == 0)
+                            {
+                                _positionWUnitFirstLine = lineNumber;
+                            }
 
-                    _positionExtraCount++;
+                            _positionWUnitCount++;
+                        }
+                        else
+                        {
+                            if (_positionWNonUnitCount == 0)
+                            {
+                                _positionWNonUnitFirstLine = lineNumber;
+                            }
+
+                            _positionWNonUnitCount++;
+                        }
+                    }
+                    else
+                    {
+                        if (_positionColorOrExtraCount == 0)
+                        {
+                            _positionColorOrExtraFirstLine = lineNumber;
+                        }
+
+                        _positionColorOrExtraCount++;
+                    }
                 }
 
                 if (_positions.Count >= MaxVertexCount)
@@ -771,6 +822,29 @@ namespace AssetRepairTool.Model
                     return null;
                 }
 
+                string[] groupTokens = SplitTokens(name);
+                if (groupTokens.Length > 1)
+                {
+                    if (_multiGroupNameCount == 0)
+                    {
+                        _multiGroupNameFirstLine = lineNumber;
+                    }
+
+                    _multiGroupNameCount++;
+                }
+
+                if (_currentObjectIndex < 0)
+                {
+                    // 根级 g（尚无前置 o）：内部模型会把它当作根节点（ParentIndex=-1），
+                    // 重新写出时只能写成 o，原始“根级分组”语义无法无损保留。
+                    if (_rootGroupCount == 0)
+                    {
+                        _rootGroupFirstLine = lineNumber;
+                    }
+
+                    _rootGroupCount++;
+                }
+
                 if (_hierarchy.Count >= MaxNodeCount)
                 {
                     return Limit(lineNumber, $"层级节点数量超过解析上限 {MaxNodeCount}。");
@@ -859,6 +933,75 @@ namespace AssetRepairTool.Model
                 _warningIssues.Add(new ModelInspectionIssue(ModelIssueSeverity.Warning, code, message, location));
             }
 
+            private void AddInfo(string code, string message, string location)
+            {
+                _infoIssues.Add(new ModelInspectionIssue(ModelIssueSeverity.Info, code, message, location));
+            }
+
+            private LineError ParseSmoothing(string remainder, long lineNumber)
+            {
+                string trimmed = remainder.Trim();
+                bool isOff = false;
+                if (trimmed.Length > 0)
+                {
+                    if (string.Equals(trimmed, "off", StringComparison.OrdinalIgnoreCase))
+                    {
+                        isOff = true;
+                    }
+                    else if (TryParseFloat(trimmed, out float value) && value == 0f)
+                    {
+                        isOff = true;
+                    }
+                }
+
+                if (isOff)
+                {
+                    // s off / s 0 等价于“关闭平滑组”，缺失的平滑信息在输出中省略即语义等价（安全规范化）。
+                    if (_smoothingOffCount == 0)
+                    {
+                        _smoothingOffFirstLine = lineNumber;
+                    }
+
+                    _smoothingOffCount++;
+                }
+                else
+                {
+                    // s 1 / s <数值> / s on / 缺少参数：启用平滑组，当前数据模型未保存，无法无损保留。
+                    if (_smoothingUnsupportedCount == 0)
+                    {
+                        _smoothingUnsupportedFirstLine = lineNumber;
+                    }
+
+                    _smoothingUnsupportedCount++;
+                }
+
+                return null;
+            }
+
+            private LineError ParseLineElement(string remainder, long lineNumber)
+            {
+                // l（线元素）当前数据模型不建模，写出时会丢失，标记为无法无损保留。
+                if (_lineElementCount == 0)
+                {
+                    _lineElementFirstLine = lineNumber;
+                }
+
+                _lineElementCount++;
+                return null;
+            }
+
+            private LineError ParsePointElement(string remainder, long lineNumber)
+            {
+                // p（点元素）当前数据模型不建模，写出时会丢失，标记为无法无损保留。
+                if (_pointElementCount == 0)
+                {
+                    _pointElementFirstLine = lineNumber;
+                }
+
+                _pointElementCount++;
+                return null;
+            }
+
             private void MaterializeWarnings()
             {
                 if (_warningsMaterialized)
@@ -877,19 +1020,83 @@ namespace AssetRepairTool.Model
                         $"line {info.FirstLine}");
                 }
 
-                if (_positionExtraCount > 0)
+                if (_smoothingUnsupportedCount > 0)
                 {
                     AddWarning(
-                        "unsupported_component",
-                        $"v 指令包含超过 3 个分量（例如齐次坐标 w 或顶点颜色），当前 ModelVector3 未保存这些分量，已忽略（共 {_positionExtraCount} 行，首次出现在第 {_positionExtraFirstLine} 行）。",
-                        $"line {_positionExtraFirstLine}");
+                        "unsupported_smoothing",
+                        $"s 指令启用了平滑组（或参数无法识别），当前数据模型未保存平滑组信息，无法无损保留（共 {_smoothingUnsupportedCount} 行，首次出现在第 {_smoothingUnsupportedFirstLine} 行）。",
+                        $"line {_smoothingUnsupportedFirstLine}");
+                }
+
+                if (_smoothingOffCount > 0)
+                {
+                    AddInfo(
+                        "normalized_smoothing_off",
+                        $"s off / s 0（关闭平滑组）已按默认无平滑规范化省略（共 {_smoothingOffCount} 行，首次出现在第 {_smoothingOffFirstLine} 行）。",
+                        $"line {_smoothingOffFirstLine}");
+                }
+
+                if (_lineElementCount > 0)
+                {
+                    AddWarning(
+                        "unsupported_line_element",
+                        $"l 指令（线元素）当前数据模型未保存，写出时会丢失，无法无损保留（共 {_lineElementCount} 行，首次出现在第 {_lineElementFirstLine} 行）。",
+                        $"line {_lineElementFirstLine}");
+                }
+
+                if (_pointElementCount > 0)
+                {
+                    AddWarning(
+                        "unsupported_point_element",
+                        $"p 指令（点元素）当前数据模型未保存，写出时会丢失，无法无损保留（共 {_pointElementCount} 行，首次出现在第 {_pointElementFirstLine} 行）。",
+                        $"line {_pointElementFirstLine}");
+                }
+
+                if (_rootGroupCount > 0)
+                {
+                    AddWarning(
+                        "root_group_promoted_to_object",
+                        $"g 指令出现在任何 o 对象之前（根级分组），内部模型会将其作为根节点并在写出时变为 o 指令，原始语义无法无损保留（共 {_rootGroupCount} 行，首次出现在第 {_rootGroupFirstLine} 行）。",
+                        $"line {_rootGroupFirstLine}");
+                }
+
+                if (_multiGroupNameCount > 0)
+                {
+                    AddWarning(
+                        "multiple_group_names",
+                        $"g 指令一行包含多个组名（例如 g A B），当前数据模型仅按单个名称保存，无法无损保留多重归属语义（共 {_multiGroupNameCount} 行，首次出现在第 {_multiGroupNameFirstLine} 行）。",
+                        $"line {_multiGroupNameFirstLine}");
+                }
+
+                if (_positionWNonUnitCount > 0)
+                {
+                    AddWarning(
+                        "unsupported_vertex_w",
+                        $"v 指令第 4 个分量 w 不为 1（或无法解析为有限数值），当前 ModelVector3 未保存该分量，无法无损保留（共 {_positionWNonUnitCount} 行，首次出现在第 {_positionWNonUnitFirstLine} 行）。",
+                        $"line {_positionWNonUnitFirstLine}");
+                }
+
+                if (_positionWUnitCount > 0)
+                {
+                    AddInfo(
+                        "normalized_vertex_w",
+                        $"v 指令第 4 个分量 w 为 1（齐次等价），已规范化为 x y z 写出（共 {_positionWUnitCount} 行，首次出现在第 {_positionWUnitFirstLine} 行）。",
+                        $"line {_positionWUnitFirstLine}");
+                }
+
+                if (_positionColorOrExtraCount > 0)
+                {
+                    AddWarning(
+                        "unsupported_vertex_color",
+                        $"v 指令包含超过 4 个分量（例如顶点颜色 r g b / r g b a），当前 ModelVector3 未保存这些分量，无法无损保留（共 {_positionColorOrExtraCount} 行，首次出现在第 {_positionColorOrExtraFirstLine} 行）。",
+                        $"line {_positionColorOrExtraFirstLine}");
                 }
 
                 if (_texCoordShortCount > 0)
                 {
                     AddWarning(
                         "partial_component",
-                        $"vt 指令仅包含 1 个分量，v 分量按 0 处理（共 {_texCoordShortCount} 行，首次出现在第 {_texCoordShortFirstLine} 行）。",
+                        $"vt 指令仅包含 1 个分量，v 分量按 OBJ 约定缺省值 0 处理（共 {_texCoordShortCount} 行，首次出现在第 {_texCoordShortFirstLine} 行）。",
                         $"line {_texCoordShortFirstLine}");
                 }
 
@@ -897,7 +1104,7 @@ namespace AssetRepairTool.Model
                 {
                     AddWarning(
                         "unsupported_component",
-                        $"vt 指令包含超过 2 个分量（例如 w 分量），当前 ModelVector2 未保存这些分量，已忽略（共 {_texCoordExtraCount} 行，首次出现在第 {_texCoordExtraFirstLine} 行）。",
+                        $"vt 指令包含超过 2 个分量（例如 w 分量），当前 ModelVector2 未保存这些分量，无法无损保留（共 {_texCoordExtraCount} 行，首次出现在第 {_texCoordExtraFirstLine} 行）。",
                         $"line {_texCoordExtraFirstLine}");
                 }
 
@@ -905,7 +1112,7 @@ namespace AssetRepairTool.Model
                 {
                     AddWarning(
                         "unsupported_component",
-                        $"vn 指令包含超过 3 个数值，已忽略多余分量（共 {_normalExtraCount} 行，首次出现在第 {_normalExtraFirstLine} 行）。",
+                        $"vn 指令包含超过 3 个数值，已忽略多余分量且无法无损保留（共 {_normalExtraCount} 行，首次出现在第 {_normalExtraFirstLine} 行）。",
                         $"line {_normalExtraFirstLine}");
                 }
             }

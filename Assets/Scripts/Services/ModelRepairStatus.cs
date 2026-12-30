@@ -52,6 +52,12 @@ namespace AssetRepairTool.Services
         SourceModified = 14,
 
         /// <summary>未预期异常。</summary>
-        UnexpectedError = 15
+        UnexpectedError = 15,
+
+        /// <summary>
+        /// 源模型（或其引用的源 MTL）包含当前无法无损保留的内容（顶点颜色、非单位 w、额外分量、s 平滑组、l/p 元素、
+        /// 未知指令、一行多组名、根级 g、源 MTL 不支持指令/额外材质等），已阻止自动修复。
+        /// </summary>
+        FidelityLoss = 16
     }
 }

@@ -107,6 +107,10 @@ namespace AssetRepairTool.EditorTools
                 TestS3Batch1TextureRejectionAndPathSafety();
                 TestS3Batch1CleanupIdentity();
                 TestS3Batch1ResultPresentation();
+                TestS3Batch2ObjFidelity();
+                TestS3Batch2SourceMtlFidelity();
+                TestS3Batch2DocumentCompare();
+                TestS3Batch2ReportTotalsAndWhitelist();
 
                 Check(changedModules.Contains(ModuleType.Model3D), "Model3D 列表变更事件应被触发");
                 Check(changedModules.Contains(ModuleType.Audio), "Audio 列表变更事件应被触发");
@@ -1723,11 +1727,16 @@ namespace AssetRepairTool.EditorTools
                   unknown.Document.Warnings.Count == 4,
                 "S2: 未知指令不应阻止有效几何解析，且应按指令聚合为 4 条警告");
             Check(unknown.Document != null && ContainsAll(string.Join("\n", unknown.Document.Warnings),
-                    "「s」", "共 2 行", "第 5 行", "「vp」", "「l」", "「custom_directive」"),
-                "S2: 未知指令警告应包含指令名、出现次数与首次行号");
+                    "「vp」", "「custom_directive」", "第 7 行", "s 指令启用了平滑组", "首次出现在第 5 行", "l 指令（线元素）", "首次出现在第 8 行"),
+                "S2(P2-05): 未知指令警告应包含指令名/出现次数/首次行号，s 与 l 按保真分类单独呈现");
             Check(unknown.Report != null && unknown.Report.InspectionSupported && unknown.Report.WarningCount == 4 &&
-                  unknown.Report.ErrorCount == 0 && !unknown.Report.IsClean && CountIssuesWithCode(unknown.Report, "unsupported_directive") == 4,
-                "S2: 未知指令应在检测报告中以 4 条 unsupported_directive 警告呈现");
+                  unknown.Report.ErrorCount == 0 && !unknown.Report.IsClean &&
+                  CountIssuesWithCode(unknown.Report, "unsupported_directive") == 2 &&
+                  CountIssuesWithCode(unknown.Report, "unsupported_smoothing") == 1 &&
+                  CountIssuesWithCode(unknown.Report, "unsupported_line_element") == 1 &&
+                  CountIssuesWithCode(unknown.Report, "normalized_smoothing_off") == 1 &&
+                  unknown.Report.TotalIssueCount == 5,
+                "S2(P2-05): 未知指令按保真分类：vp/custom 为 unsupported_directive、s 1 为 unsupported_smoothing、l 为 unsupported_line_element、s off 为安全规范化 Info");
 
             // ---------- 额外分量（不静默丢弃） ----------
             ModelReadResult extras = codec.Read(ObjFixture("obj_unsupported_extras.obj"));
@@ -1741,9 +1750,13 @@ namespace AssetRepairTool.EditorTools
                 "S2: 额外分量样例应保留 x/y/z、u/v 与 vn，并按默认规则补齐 vt 的 v=0");
             Check(extras.Document != null && extras.Document.Warnings.Count == 4 &&
                   ContainsAll(string.Join("\n", extras.Document.Warnings),
-                      "v 指令包含超过 3 个分量", "vt 指令仅包含 1 个分量", "vt 指令包含超过 2 个分量", "vn 指令包含超过 3 个数值") &&
-                  extras.Report != null && extras.Report.WarningCount == 4,
-                "S2: 被忽略的 w/顶点颜色/多余分量必须记录警告，不能静默丢弃");
+                      "v 指令包含超过 4 个分量（例如顶点颜色", "vt 指令仅包含 1 个分量", "vt 指令包含超过 2 个分量", "vn 指令包含超过 3 个数值") &&
+                  extras.Report != null && extras.Report.WarningCount == 4 &&
+                  CountIssuesWithCode(extras.Report, "unsupported_vertex_color") == 1 &&
+                  CountIssuesWithCode(extras.Report, "normalized_vertex_w") == 1 &&
+                  CountIssuesWithCode(extras.Report, "partial_component") == 1 &&
+                  CountIssuesWithCode(extras.Report, "unsupported_component") == 2,
+                "S2(P2-05): w=1 归为安全规范化 Info，顶点颜色/多余分量归为无法无损保留警告，不能静默丢弃");
 
             // ---------- Inspect 正常与错误 ----------
             ModelInspectionReport basicInspect = registry.Inspect(basicPath);
@@ -4419,7 +4432,8 @@ namespace AssetRepairTool.EditorTools
             {
                 string sourcePath = env.CopySourceFixture("repair_all_three_polygons.obj");
                 string sourceMtlPath = Path.Combine(env.SourceDir, "repair_all.mtl");
-                File.WriteAllText(sourceMtlPath, "newmtl original\nKd 1 0 0\n", new UTF8Encoding(false));
+                // P2-05 行为收紧：源 MTL 材质集合必须与 OBJ 使用的材质一致且仅含 newmtl/Kd，否则会在预览阶段阻断保真。
+                File.WriteAllText(sourceMtlPath, "newmtl mat_a\nKd 0.8 0.8 0.8\nnewmtl mat_b\nKd 0.8 0.8 0.8\n", new UTF8Encoding(false));
                 AssetItem item = env.Import(sourcePath);
                 string sourceHash = ComputeRepairTestSha256(sourcePath);
                 string sourceMtlHash = ComputeRepairTestSha256(sourceMtlPath);
@@ -6301,6 +6315,621 @@ namespace AssetRepairTool.EditorTools
                       presenter2.ResultCleanupText.Contains("已回滚本次写入"),
                     "S3-B1-UI: 结果驱动的清理文案应展示写入回滚成功状态");
             }
+        }
+
+        // ================================================================== 第四阶段 S3 审查整改第二批：OBJ 数据保真与完整校验
+
+        private static string FidelityFixture(string name)
+        {
+            return Path.Combine(_dir, "fidelity", name);
+        }
+
+        private static ModelDocument CloneForCompareTest(ModelDocument source)
+        {
+            ModelRepairRuleResult result = ApplyRepairRule(new UnusedVertexRepairRule(), source);
+            return result.Document;
+        }
+
+        private static ModelDocument NewCompareRichDocument()
+        {
+            var doc = new ModelDocument("obj", StubRepairCapabilities(), @"C:\stub\rich.obj");
+            var mesh = new ModelMesh { Name = "rich" };
+            mesh.Positions.Add(new ModelVector3(0f, 0f, 0f));
+            mesh.Positions.Add(new ModelVector3(1f, 0f, 0f));
+            mesh.Positions.Add(new ModelVector3(0f, 1f, 0f));
+            mesh.TexCoords.Add(new ModelVector2(0f, 0f));
+            mesh.TexCoords.Add(new ModelVector2(1f, 0f));
+            mesh.TexCoords.Add(new ModelVector2(0f, 1f));
+            mesh.Normals.Add(new ModelVector3(0f, 0f, 1f));
+            doc.Meshes.Add(mesh);
+            doc.Hierarchy.Add(new ModelNode { Name = "Root", ParentIndex = -1, MeshIndex = 0 });
+            doc.Hierarchy.Add(new ModelNode { Name = "Child", ParentIndex = 0, MeshIndex = 0 });
+            doc.Materials.Add(new ModelMaterial { Name = "mat_a", DiffuseColor = new ModelVector3(0.2f, 0.3f, 0.4f), DiffuseTextureIndex = 0 });
+            doc.Materials.Add(new ModelMaterial { Name = "mat_b", DiffuseColor = new ModelVector3(0.8f, 0.8f, 0.8f), DiffuseTextureIndex = -1 });
+            doc.Textures.Add(new ModelTexture { Name = "diffuse", Path = "textures/a.png", IsEmbedded = false });
+            var face = new ModelFace(new[] { 0, 1, 2 }, new[] { 0, 1, 2 }, new[] { 0, 0, 0 }, 0) { NodeIndex = 1 };
+            mesh.Faces.Add(face);
+            return doc;
+        }
+
+        private static ModelInspectionReport NewFidelityReport(string path, string code, string message, ModelIssueSeverity severity)
+        {
+            return ModelInspectionReport.Create(
+                "obj",
+                path,
+                StubRepairCapabilities(),
+                new[] { new ModelInspectionIssue(severity, code, message, "line 1") },
+                "模拟检测报告");
+        }
+
+        private static void TestS3Batch2ObjFidelity()
+        {
+            // ---------- 1) 阻断类夹具：预览与执行都必须 FidelityLoss，且不产生任何文件 ----------
+            var blockedCases = new (string Fixture, string Name, string ExpectCode, string ExpectText)[]
+            {
+                ("fid_vertex_color.obj", "vertex_color", "unsupported_vertex_color", "v 指令包含超过 4 个分量"),
+                ("fid_w_nonunit.obj", "w_nonunit", "unsupported_vertex_w", "第 4 个分量 w 不为 1"),
+                ("fid_vt_extra.obj", "vt_extra", "unsupported_component", "vt 指令包含超过 2 个分量"),
+                ("fid_vn_extra.obj", "vn_extra", "unsupported_component", "vn 指令包含超过 3 个数值"),
+                ("fid_s_one.obj", "s_one", "unsupported_smoothing", "s 指令启用了平滑组"),
+                ("fid_line.obj", "line", "unsupported_line_element", "l 指令（线元素）"),
+                ("fid_point.obj", "point", "unsupported_point_element", "p 指令（点元素）"),
+                ("fid_unknown.obj", "unknown", "unsupported_directive", "custom_thing"),
+                ("fid_multi_group.obj", "multi_group", "multiple_group_names", "g 指令一行包含多个组名"),
+                ("fid_root_group.obj", "root_group", "root_group_promoted_to_object", "g 指令出现在任何 o 对象之前")
+            };
+
+            for (int i = 0; i < blockedCases.Length; i++)
+            {
+                var tc = blockedCases[i];
+                using (var env = new RepairTestEnv())
+                {
+                    string sourcePath = FidelityFixture(tc.Fixture);
+                    string sourceHash = ComputeRepairTestSha256(sourcePath);
+                    AssetItem item = env.Import(sourcePath);
+                    string outputPath = env.OutputPath("fid_block_" + tc.Name + ".obj");
+
+                    ModelInspectionReport report = new ObjModelCodec().Inspect(sourcePath);
+                    Check(report != null && report.InspectionSupported && CountIssuesWithCode(report, tc.ExpectCode) >= 1,
+                        "S3-B2-FID: 夹具「" + tc.Fixture + "」应被解析器标记为保真阻断代码 " + tc.ExpectCode);
+
+                    ModelRepairPreview preview = env.Service.BuildPreview(item, outputPath);
+                    Check(!preview.CanExecute && preview.Status == ModelRepairStatus.FidelityLoss &&
+                          preview.BlockingReason.Contains("无法无损保留") &&
+                          preview.BlockingReason.Contains(tc.ExpectCode) &&
+                          preview.BlockingReason.Contains(tc.ExpectText) &&
+                          !File.Exists(outputPath) && !File.Exists(Path.ChangeExtension(outputPath, ".mtl")),
+                        "S3-B2-FID: 预览必须在写入前阻断无法保真的输入「" + tc.Name + "」，显示具体代码与原因");
+
+                    int logStart = env.Logging.Entries.Count;
+                    ModelRepairResult result = env.Service.Execute(item, outputPath);
+                    Check(!result.Success && result.Status == ModelRepairStatus.FidelityLoss &&
+                          result.BlockingReasonContains(tc.ExpectCode) &&
+                          !File.Exists(outputPath) && !File.Exists(Path.ChangeExtension(outputPath, ".mtl")) &&
+                          ComputeRepairTestSha256(sourcePath) == sourceHash &&
+                          HasLog(env.Logging, logStart, LogResult.Error, "未执行"),
+                        "S3-B2-FID: 执行层必须同样阻断无法保真输入「" + tc.Name + "」，不生成文件、源文件不变并写日志");
+                }
+            }
+
+            // 根级 g 专项：真实夹具确认导出语义会由 g 变 o（因此必须阻断）
+            {
+                using (var env = new RepairTestEnv())
+                {
+                    string sourcePath = FidelityFixture("fid_root_group.obj");
+                    ModelReadResult read = new ObjModelCodec().Read(sourcePath);
+                    Check(read.Success && read.Document != null && read.Document.Hierarchy.Count == 1 &&
+                          read.Document.Hierarchy[0].ParentIndex == -1 && read.Document.Hierarchy[0].Name == "Grid" &&
+                          read.Document.Meshes[0].Faces[0].NodeIndex == 0,
+                        "S3-B2-FID: 根级 g 在内部模型中被映射为根节点（ParentIndex=-1）");
+                    AssetItem item = env.Import(sourcePath);
+                    ModelRepairPreview preview = env.Service.BuildPreview(item, env.OutputPath("root_g_out.obj"));
+                    Check(!preview.CanExecute && preview.Status == ModelRepairStatus.FidelityLoss &&
+                          preview.BlockingReason.Contains("root_group_promoted_to_object") &&
+                          preview.BlockingReason.Contains("变为 o 指令"),
+                        "S3-B2-FID: 根级 g 因写出时会被替换为 o 指令而必须明确阻断（不扩展 ModelDocument）");
+                }
+            }
+
+            // ---------- 2) 允许的安全规范化夹具：预览可执行、执行成功、输出语义一致、源文件不变 ----------
+            var allowedCases = new (string Fixture, string Name, string ExpectCode, string ExpectNoteText, string ExpectRuleNote)[]
+            {
+                ("fid_w_unit.obj", "w_unit", "normalized_vertex_w", "normalized_vertex_w", "第 4 个分量 w 为 1"),
+                ("fid_vt_single.obj", "vt_single", "partial_component", "partial_component", "vt 指令仅包含 1 个分量"),
+                ("fid_s_off.obj", "s_off", "normalized_smoothing_off", "normalized_smoothing_off", "s off / s 0"),
+                ("fid_s_zero.obj", "s_zero", "normalized_smoothing_off", "normalized_smoothing_off", "s off / s 0"),
+                ("fid_safe_normalize.obj", "safe_normalize", "normalized_vertex_w", "normalized_vertex_w", "w 为 1"),
+                ("fid_empty_group.obj", "empty_group", "empty_directive_argument", "empty_directive_argument", "g 指令缺少组名")
+            };
+
+            for (int i = 0; i < allowedCases.Length; i++)
+            {
+                var tc = allowedCases[i];
+                using (var env = new RepairTestEnv())
+                {
+                    string sourcePath = FidelityFixture(tc.Fixture);
+                    string sourceHash = ComputeRepairTestSha256(sourcePath);
+                    AssetItem item = env.Import(sourcePath);
+                    string outputPath = env.OutputPath("fid_allow_" + tc.Name + ".obj");
+
+                    ModelInspectionReport report = new ObjModelCodec().Inspect(sourcePath);
+                    Check(report != null && report.InspectionSupported && CountIssuesWithCode(report, tc.ExpectCode) >= 1 &&
+                          CountIssuesWithCode(report, "unsupported_vertex_w") == 0 &&
+                          CountIssuesWithCode(report, "unsupported_smoothing") == 0,
+                        "S3-B2-FID: 安全规范化夹具「" + tc.Fixture + "」应记录对应规范化标记且不产生需阻断代码");
+
+                    ModelRepairPreview preview = env.Service.BuildPreview(item, outputPath);
+                    Check(preview.CanExecute && preview.Status == ModelRepairStatus.Ready &&
+                          preview.TotalRemovedCount == 1 &&
+                          preview.Warnings.AnyContains("规范化") &&
+                          preview.Warnings.AnyContains(tc.ExpectNoteText) &&
+                          preview.Warnings.AnyContains(tc.ExpectRuleNote),
+                        "S3-B2-FID: 安全规范化夹具「" + tc.Name + "」预览应可执行并在提示中明确列出规范化项");
+
+                    ModelRepairResult result = env.Service.Execute(item, outputPath);
+                    ModelReadResult outRead = File.Exists(outputPath) ? new ObjModelCodec().Read(outputPath) : null;
+                    ModelInspectionReport outReport = File.Exists(outputPath) ? new ObjModelCodec().Inspect(outputPath) : null;
+                    Check(result.Success && result.Verified && outRead != null && outRead.Success &&
+                          outReport != null && outReport.ErrorCount == 0 &&
+                          outReport.GetTotalIssueCount("unused_vertex") == 0 &&
+                          ComputeRepairTestSha256(sourcePath) == sourceHash,
+                        "S3-B2-FID: 安全规范化夹具「" + tc.Name + "」执行应成功、目标问题消除、源文件不变");
+                }
+            }
+
+            // 安全规范化数值细节：w=1 / 单分量 vt / 负索引综合
+            {
+                using (var env = new RepairTestEnv())
+                {
+                    string sourcePath = FidelityFixture("fid_safe_normalize.obj");
+                    AssetItem item = env.Import(sourcePath);
+                    string outputPath = env.OutputPath("safe_norm_out.obj");
+                    ModelRepairResult result = env.Service.Execute(item, outputPath);
+                    ModelReadResult outRead = result.Success ? new ObjModelCodec().Read(outputPath) : null;
+                    ModelDocument doc = outRead != null && outRead.Success ? outRead.Document : null;
+                    Check(result.Success && doc != null && doc.Meshes.Count == 1 &&
+                          doc.Meshes[0].Positions.Count == 3 &&
+                          doc.Meshes[0].Positions[0].X == 0f && doc.Meshes[0].Positions[1].X == 1f &&
+                          doc.Meshes[0].Positions[2].Y == 1f &&
+                          doc.Meshes[0].TexCoords.Count == 3 &&
+                          doc.Meshes[0].TexCoords[0].X == 0.5f && doc.Meshes[0].TexCoords[0].Y == 0f &&
+                          doc.Meshes[0].Faces.Count == 1 &&
+                          SequenceEqual(doc.Meshes[0].Faces[0].PositionIndices, 0, 1, 2) &&
+                          SequenceEqual(doc.Meshes[0].Faces[0].TexCoordIndices, 0, 1, 2) &&
+                          doc.Hierarchy.Count == 1 && doc.Hierarchy[0].Name == "Safe",
+                        "S3-B2-FID: 注释/空行/负索引/单位 w/单分量 vt/s off 安全规范化后几何、UV 与索引语义保持一致");
+                }
+            }
+        }
+
+        private static bool BlockingReasonContains(this ModelRepairResult result, string part)
+        {
+            return result != null && !string.IsNullOrEmpty(result.FailureReason) && result.FailureReason.Contains(part);
+        }
+
+        private static void TestS3Batch2SourceMtlFidelity()
+        {
+            const string validMtl = "newmtl mat_a\nKd 0.8 0.8 0.8\nnewmtl mat_b\nKd 0.8 0.8 0.8\n";
+
+            // 1) 源 MTL 包含不支持的指令/属性 → 预览与执行均 FidelityLoss
+            string[] unsupportedDirectives =
+            {
+                "map_Kd wood.png",
+                "Ks 0.1 0.1 0.1",
+                "Ka 0.1 0.1 0.1",
+                "Ns 10",
+                "d 0.5",
+                "illum 2"
+            };
+            for (int i = 0; i < unsupportedDirectives.Length; i++)
+            {
+                string extra = unsupportedDirectives[i];
+                using (var env = new RepairTestEnv())
+                {
+                    string sourcePath = env.CopySourceFixture("repair_all_three_polygons.obj", "mtl_loss_" + i + ".obj");
+                    string mtlPath = Path.Combine(env.SourceDir, "repair_all.mtl");
+                    File.WriteAllText(mtlPath, validMtl + extra + "\n", new UTF8Encoding(false));
+                    string sourceHash = ComputeRepairTestSha256(sourcePath);
+                    string mtlHash = ComputeRepairTestSha256(mtlPath);
+                    AssetItem item = env.Import(sourcePath);
+                    string outputPath = env.OutputPath("mtl_loss_out_" + i + ".obj");
+
+                    ModelRepairPreview preview = env.Service.BuildPreview(item, outputPath);
+                    Check(!preview.CanExecute && preview.Status == ModelRepairStatus.FidelityLoss &&
+                          preview.BlockingReason.Contains("源材质库") &&
+                          preview.BlockingReason.Contains("无法无损保留") &&
+                          !File.Exists(outputPath),
+                        "S3-B2-MTL: 源 MTL 含不支持指令「" + extra + "」时预览必须阻断为 FidelityLoss 并说明原因");
+                    ModelRepairResult result = env.Service.Execute(item, outputPath);
+                    Check(!result.Success && result.Status == ModelRepairStatus.FidelityLoss &&
+                          !File.Exists(outputPath) && !File.Exists(Path.ChangeExtension(outputPath, ".mtl")) &&
+                          ComputeRepairTestSha256(sourcePath) == sourceHash &&
+                          ComputeRepairTestSha256(mtlPath) == mtlHash,
+                        "S3-B2-MTL: 源 MTL 含不支持指令「" + extra + "」时执行必须阻断，不生成文件且源文件/源 MTL 不变");
+                }
+            }
+
+            // 2) 源 MTL 存在 OBJ 未引用的额外材质 → 阻断
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_all_three_polygons.obj", "mtl_extra.obj");
+                string mtlPath = Path.Combine(env.SourceDir, "repair_all.mtl");
+                File.WriteAllText(mtlPath, validMtl + "newmtl extra_mat\nKd 1 0 0\n", new UTF8Encoding(false));
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("mtl_extra_out.obj");
+                ModelRepairPreview preview = env.Service.BuildPreview(item, outputPath);
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(!preview.CanExecute && preview.Status == ModelRepairStatus.FidelityLoss &&
+                      preview.BlockingReason.Contains("额外材质") && preview.BlockingReason.Contains("extra_mat") &&
+                      !result.Success && result.Status == ModelRepairStatus.FidelityLoss && !File.Exists(outputPath),
+                    "S3-B2-MTL: 源 MTL 含 OBJ 未引用的额外材质必须阻断（不能因输出 MTL 只含 newmtl/Kd 就认为源 MTL 无损）");
+            }
+
+            // 3) OBJ 使用材质在源 MTL 中缺少定义 → 阻断
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_all_three_polygons.obj", "mtl_missing_def.obj");
+                string mtlPath = Path.Combine(env.SourceDir, "repair_all.mtl");
+                File.WriteAllText(mtlPath, "newmtl mat_a\nKd 0.8 0.8 0.8\n", new UTF8Encoding(false));
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("mtl_missing_def_out.obj");
+                ModelRepairPreview preview = env.Service.BuildPreview(item, outputPath);
+                Check(!preview.CanExecute && preview.Status == ModelRepairStatus.FidelityLoss &&
+                      preview.BlockingReason.Contains("缺少 newmtl/Kd") && preview.BlockingReason.Contains("mat_b"),
+                    "S3-B2-MTL: OBJ 使用材质在源 MTL 中缺少定义时必须阻断（无法确认原始 Kd）");
+            }
+
+            // 4) 多个 MTL 对同一材质定义冲突 Kd → 阻断
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = Path.Combine(env.SourceDir, "conflict_mtl.obj");
+                File.WriteAllText(
+                    sourcePath,
+                    "mtllib a.mtl\nmtllib b.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nv 9 9 9\nusemtl mat_a\nf 1 2 3\n",
+                    new UTF8Encoding(false));
+                File.WriteAllText(Path.Combine(env.SourceDir, "a.mtl"), "newmtl mat_a\nKd 0.1 0.2 0.3\n", new UTF8Encoding(false));
+                File.WriteAllText(Path.Combine(env.SourceDir, "b.mtl"), "newmtl mat_a\nKd 0.4 0.5 0.6\n", new UTF8Encoding(false));
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("conflict_mtl_out.obj");
+                ModelRepairPreview preview = env.Service.BuildPreview(item, outputPath);
+                Check(!preview.CanExecute && preview.Status == ModelRepairStatus.FidelityLoss &&
+                      preview.BlockingReason.Contains("不同的 Kd") && preview.BlockingReason.Contains("mat_a"),
+                    "S3-B2-MTL: 多个源材质库对同一材质定义不同 Kd 时必须阻断");
+            }
+
+            // 5) 源 MTL 仅 newmtl/Kd 且与 OBJ 材质匹配 → 允许修复并保留源 Kd 数值与源 MTL 不变
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_all_three_polygons.obj", "mtl_preserve.obj");
+                string mtlPath = Path.Combine(env.SourceDir, "repair_all.mtl");
+                // 故意将 MTL 中材质定义顺序写得与 OBJ 引用顺序相反，验证按名称匹配合并
+                File.WriteAllText(
+                    mtlPath,
+                    "newmtl mat_b\nKd 0.44 0.55 0.66\nnewmtl mat_a\nKd 0.11 0.22 0.33\n",
+                    new UTF8Encoding(false));
+                string objHash = ComputeRepairTestSha256(sourcePath);
+                string mtlHash = ComputeRepairTestSha256(mtlPath);
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("mtl_preserve_out.obj");
+                string outMtl = Path.ChangeExtension(outputPath, ".mtl");
+
+                ModelRepairPreview preview = env.Service.BuildPreview(item, outputPath);
+                Check(preview.CanExecute && preview.Warnings.AnyContains("Kd") && preview.Warnings.AnyContains("已校验源材质库"),
+                    "S3-B2-MTL: 仅含 newmtl/Kd 的源 MTL 应被接受并在预览提示中说明保留材质名称与 Kd");
+
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                ObjMtlReadResult outMtlRead = File.Exists(outMtl) ? ObjMtlReader.Read(outMtl) : null;
+                bool kdPreserved = outMtlRead != null && outMtlRead.Success && outMtlRead.Document.Materials.Count == 2 &&
+                                   outMtlRead.Document.Materials[0].Name == "mat_a" &&
+                                   outMtlRead.Document.Materials[0].DiffuseColor.X == 0.11f &&
+                                   outMtlRead.Document.Materials[0].DiffuseColor.Y == 0.22f &&
+                                   outMtlRead.Document.Materials[0].DiffuseColor.Z == 0.33f &&
+                                   outMtlRead.Document.Materials[1].Name == "mat_b" &&
+                                   outMtlRead.Document.Materials[1].DiffuseColor.X == 0.44f &&
+                                   outMtlRead.Document.Materials[1].DiffuseColor.Y == 0.55f &&
+                                   outMtlRead.Document.Materials[1].DiffuseColor.Z == 0.66f;
+                Check(result.Success && result.Verified && kdPreserved &&
+                      ComputeRepairTestSha256(sourcePath) == objHash &&
+                      ComputeRepairTestSha256(mtlPath) == mtlHash,
+                    "S3-B2-MTL: 源 MTL 仅含 newmtl/Kd 时修复成功且输出 MTL 精确保留源 Kd（按名称匹配），源 OBJ/源 MTL 不变");
+            }
+        }
+
+        private static void TestS3Batch2DocumentCompare()
+        {
+            ModelDocument baseDoc = NewCompareRichDocument();
+            ModelDocument same = CloneForCompareTest(baseDoc);
+            string error;
+            Check(ModelRepairService.CompareDocumentsForVerification(baseDoc, same, out error),
+                "S3-B2-CMP: 完全一致的文档比较应通过");
+
+            // 网格数量
+            ModelDocument meshCount = CloneForCompareTest(baseDoc);
+            meshCount.Meshes.Add(new ModelMesh { Name = "extra" });
+            Check(!ModelRepairService.CompareDocumentsForVerification(baseDoc, meshCount, out error) &&
+                  error.Contains("网格数量不一致"),
+                "S3-B2-CMP: 网格数量不一致必须检出");
+
+            // 顶点 / UV / 法线
+            ModelDocument pos = CloneForCompareTest(baseDoc);
+            pos.Meshes[0].Positions[1] = new ModelVector3(1.5f, 0f, 0f);
+            Check(!ModelRepairService.CompareDocumentsForVerification(baseDoc, pos, out error) && error.Contains("坐标不一致"),
+                "S3-B2-CMP: 顶点坐标不一致必须检出");
+            ModelDocument uv = CloneForCompareTest(baseDoc);
+            uv.Meshes[0].TexCoords[1] = new ModelVector2(1f, 0.5f);
+            Check(!ModelRepairService.CompareDocumentsForVerification(baseDoc, uv, out error) && error.Contains("纹理坐标 #1 数值不一致"),
+                "S3-B2-CMP: UV 数值不一致必须检出");
+            ModelDocument normal = CloneForCompareTest(baseDoc);
+            normal.Meshes[0].Normals[0] = new ModelVector3(0f, 1f, 0f);
+            Check(!ModelRepairService.CompareDocumentsForVerification(baseDoc, normal, out error) && error.Contains("法线 #0 数值不一致"),
+                "S3-B2-CMP: 法线数值不一致必须检出");
+
+            // 面索引 / 属性 / MaterialIndex / NodeIndex
+            ModelDocument facePos = CloneForCompareTest(baseDoc);
+            facePos.Meshes[0].Faces[0] = new ModelFace(new[] { 0, 2, 1 }, new[] { 0, 1, 2 }, new[] { 0, 0, 0 }, 0) { NodeIndex = 1 };
+            Check(!ModelRepairService.CompareDocumentsForVerification(baseDoc, facePos, out error) && error.Contains("顶点索引不一致"),
+                "S3-B2-CMP: 面顶点索引不一致必须检出");
+            ModelDocument faceUv = CloneForCompareTest(baseDoc);
+            faceUv.Meshes[0].Faces[0] = new ModelFace(new[] { 0, 1, 2 }, new[] { 0, 1, 1 }, new[] { 0, 0, 0 }, 0) { NodeIndex = 1 };
+            Check(!ModelRepairService.CompareDocumentsForVerification(baseDoc, faceUv, out error) && error.Contains("纹理坐标索引不一致"),
+                "S3-B2-CMP: 面 UV 索引不一致必须检出");
+            ModelDocument faceNormal = CloneForCompareTest(baseDoc);
+            faceNormal.Meshes[0].Faces[0] = new ModelFace(new[] { 0, 1, 2 }, new[] { 0, 1, 2 }, new int[] { 0, -1, 0 }, 0) { NodeIndex = 1 };
+            Check(!ModelRepairService.CompareDocumentsForVerification(baseDoc, faceNormal, out error) && error.Contains("法线索引不一致"),
+                "S3-B2-CMP: 面法线索引（含 -1 缺失标记）不一致必须检出");
+            ModelDocument faceMat = CloneForCompareTest(baseDoc);
+            faceMat.Meshes[0].Faces[0] = new ModelFace(new[] { 0, 1, 2 }, new[] { 0, 1, 2 }, new[] { 0, 0, 0 }, 1) { NodeIndex = 1 };
+            Check(!ModelRepairService.CompareDocumentsForVerification(baseDoc, faceMat, out error) && error.Contains("材质索引不一致"),
+                "S3-B2-CMP: 面 MaterialIndex 不一致必须检出");
+            ModelDocument faceNode = CloneForCompareTest(baseDoc);
+            faceNode.Meshes[0].Faces[0] = new ModelFace(new[] { 0, 1, 2 }, new[] { 0, 1, 2 }, new[] { 0, 0, 0 }, 0) { NodeIndex = 0 };
+            Check(!ModelRepairService.CompareDocumentsForVerification(baseDoc, faceNode, out error) && error.Contains("节点索引不一致"),
+                "S3-B2-CMP: 面 NodeIndex 不一致必须检出");
+
+            // 节点层级 / 名称 / MeshIndex
+            ModelDocument nodeName = CloneForCompareTest(baseDoc);
+            nodeName.Hierarchy[1].Name = "Other";
+            Check(!ModelRepairService.CompareDocumentsForVerification(baseDoc, nodeName, out error) && error.Contains("名称或父子关系不一致"),
+                "S3-B2-CMP: 节点名称不一致必须检出");
+            ModelDocument nodeParent = CloneForCompareTest(baseDoc);
+            nodeParent.Hierarchy[1].ParentIndex = -1;
+            Check(!ModelRepairService.CompareDocumentsForVerification(baseDoc, nodeParent, out error) && error.Contains("名称或父子关系不一致"),
+                "S3-B2-CMP: 节点父子关系不一致必须检出");
+            ModelDocument nodeMesh = CloneForCompareTest(baseDoc);
+            nodeMesh.Hierarchy[0].MeshIndex = 1;
+            Check(!ModelRepairService.CompareDocumentsForVerification(baseDoc, nodeMesh, out error) && error.Contains("关联网格索引不一致"),
+                "S3-B2-CMP: Node.MeshIndex 不一致必须检出");
+
+            // 材质名称 / DiffuseColor / DiffuseTextureIndex
+            ModelDocument matName = CloneForCompareTest(baseDoc);
+            matName.Materials[0].Name = "renamed";
+            Check(!ModelRepairService.CompareDocumentsForVerification(baseDoc, matName, out error) && error.Contains("材质 #0 名称不一致"),
+                "S3-B2-CMP: 材质名称不一致必须检出");
+            ModelDocument matColor = CloneForCompareTest(baseDoc);
+            matColor.Materials[0].DiffuseColor = new ModelVector3(0.9f, 0.3f, 0.4f);
+            Check(!ModelRepairService.CompareDocumentsForVerification(baseDoc, matColor, out error) && error.Contains("漫反射颜色不一致"),
+                "S3-B2-CMP: 材质 DiffuseColor 不一致必须检出");
+            ModelDocument matTexIndex = CloneForCompareTest(baseDoc);
+            matTexIndex.Materials[0].DiffuseTextureIndex = -1;
+            Check(!ModelRepairService.CompareDocumentsForVerification(baseDoc, matTexIndex, out error) && error.Contains("纹理引用索引不一致"),
+                "S3-B2-CMP: 材质 DiffuseTextureIndex 不一致必须检出");
+
+            // 纹理数量 / 明细
+            ModelDocument texCount = CloneForCompareTest(baseDoc);
+            texCount.Textures.Add(new ModelTexture { Name = "extra", Path = "textures/b.png", IsEmbedded = false });
+            Check(!ModelRepairService.CompareDocumentsForVerification(baseDoc, texCount, out error) && error.Contains("纹理数量不一致"),
+                "S3-B2-CMP: 纹理数量不一致必须检出");
+            ModelDocument texPath = CloneForCompareTest(baseDoc);
+            texPath.Textures[0].Path = "textures/other.png";
+            Check(!ModelRepairService.CompareDocumentsForVerification(baseDoc, texPath, out error) && error.Contains("明细不一致") && error.Contains("textures/other.png"),
+                "S3-B2-CMP: 纹理路径明细不一致必须检出");
+            ModelDocument texName = CloneForCompareTest(baseDoc);
+            texName.Textures[0].Name = "renamed_tex";
+            Check(!ModelRepairService.CompareDocumentsForVerification(baseDoc, texName, out error) && error.Contains("明细不一致") && error.Contains("renamed_tex"),
+                "S3-B2-CMP: 纹理名称明细不一致必须检出");
+            ModelDocument texEmbedded = CloneForCompareTest(baseDoc);
+            texEmbedded.Textures[0].IsEmbedded = true;
+            Check(!ModelRepairService.CompareDocumentsForVerification(baseDoc, texEmbedded, out error) && error.Contains("明细不一致") && error.Contains("嵌入"),
+                "S3-B2-CMP: 纹理嵌入标记不一致必须检出");
+
+            // 服务层接线：重读文档节点 MeshIndex 不一致 → VerificationFailed 并清理输出
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "cmp_node_service.obj");
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("cmp_node_service_out.obj");
+                StubModelCodec stub = new StubModelCodec("obj", new[] { ".obj" }, StubRepairCapabilities());
+                ModelDocument sourceDoc = NewStubRepairDocument(false);
+                sourceDoc.Hierarchy.Add(new ModelNode { Name = "Root", ParentIndex = -1, MeshIndex = 0 });
+                sourceDoc.Meshes[0].Faces[0].NodeIndex = 0;
+                ModelDocument expectedDoc = ApplyRepairRule(new UnusedVertexRepairRule(), sourceDoc).Document;
+                ModelDocument mismatchDoc = ApplyRepairRule(new UnusedVertexRepairRule(), sourceDoc).Document;
+                mismatchDoc.Hierarchy[0].MeshIndex = 1;
+                stub.ReadHandler = path => string.Equals(Path.GetFullPath(path), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase)
+                    ? ModelReadResult.Succeeded(mismatchDoc)
+                    : ModelReadResult.Succeeded(sourceDoc);
+                stub.InspectHandler = path => string.Equals(Path.GetFullPath(path), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase)
+                    ? ModelInspectionReport.Create("obj", path, StubRepairCapabilities(), null, "模拟修复后检测")
+                    : NewStubReport(path, "unused_vertex");
+                stub.WriteHandler = (doc, outPath, options) =>
+                {
+                    File.WriteAllText(outPath, "STUB_OUT", new UTF8Encoding(false));
+                    return ModelWriteResult.Succeeded(outPath, "模拟写入成功");
+                };
+                ConfigureStubCodec(env, stub);
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(!result.Success && result.Status == ModelRepairStatus.VerificationFailed &&
+                      result.FailureReason.Contains("关联网格索引不一致") &&
+                      result.CleanupAttempted && result.CleanupSucceeded &&
+                      !File.Exists(outputPath),
+                    "S3-B2-CMP: 服务层完整数据比较应检出节点 MeshIndex 变化并清理本次输出");
+            }
+        }
+
+        private static void TestS3Batch2ReportTotalsAndWhitelist()
+        {
+            // 1) 报告真实计数 API 与截断字段
+            var displayed = new List<ModelInspectionIssue>();
+            for (int i = 0; i < 100; i++)
+            {
+                displayed.Add(new ModelInspectionIssue(ModelIssueSeverity.Info, "duplicate_vertex", "重复顶点 #" + i, "顶点 #" + i));
+            }
+
+            displayed.Add(new ModelInspectionIssue(ModelIssueSeverity.Info, "issue_limit_reached", "duplicate_vertex 共 150 个", ""));
+            var totals = new Dictionary<string, int>(StringComparer.Ordinal) { { "duplicate_vertex", 150 } };
+            ModelInspectionReport truncated = ModelInspectionReport.CreateWithTotals(
+                "obj", "mem.obj", StubRepairCapabilities(), displayed, "汇总", totals);
+            Check(truncated.TotalIssueCount == 150 && truncated.ListedIssueCount == 101 &&
+                  truncated.TruncatedIssueCount == 50 &&
+                  truncated.GetTotalIssueCount("duplicate_vertex") == 150 &&
+                  truncated.GetTotalIssueCount("no_such_code") == 0 &&
+                  truncated.ActualCodeCounts["duplicate_vertex"] == 150,
+                "S3-B2-RPT: 报告必须明确区分实际问题总数(150)、展示条数(101 含截断提示)与截断条数(50)");
+
+            ModelInspectionReport legacy = ModelInspectionReport.Create(
+                "obj", "mem.obj", StubRepairCapabilities(),
+                new[] { new ModelInspectionIssue(ModelIssueSeverity.Info, "x1", "信息", "") });
+            Check(legacy.TotalIssueCount == 1 && legacy.ListedIssueCount == 1 &&
+                  legacy.TruncatedIssueCount == 0 && legacy.GetTotalIssueCount("x1") == 1,
+                "S3-B2-RPT: 普通报告的真实总数应与展示条数一致且无截断");
+
+            bool invalidTotalsRejected = Throws<ArgumentException>(() =>
+                ModelInspectionReport.CreateWithTotals(
+                    "obj", "mem.obj", StubRepairCapabilities(), displayed, "汇总",
+                    new Dictionary<string, int>(StringComparer.Ordinal) { { "duplicate_vertex", 50 } }));
+            Check(invalidTotalsRejected,
+                "S3-B2-RPT: 实际问题总数小于展示条数时应拒绝构造报告，避免伪造计数");
+
+            // 2) 真实检测器的大批量夹具：展示 100 条，但真实总数为 105
+            ModelInspectionReport large = new ObjModelCodec().Inspect(RepairFixture("repair_large_unused.obj"));
+            Check(large != null && large.InspectionSupported &&
+                  CountIssuesWithCode(large, "unused_vertex") == 100 &&
+                  large.GetTotalIssueCount("unused_vertex") == 105 &&
+                  large.GetTotalIssueCount("unused_texcoord") == 105 &&
+                  large.GetTotalIssueCount("unused_normal") == 105 &&
+                  large.TruncatedIssueCount >= 15 &&
+                  IssueMessageContains(large, "issue_limit_reached", "共 105 个"),
+                "S3-B2-RPT: 真实检测器对大批量夹具展示 100 条但记录真实总数 105 与截断数量");
+
+            // 3) 目标代码被截断隐藏：展示 0 条但真实总数 5 → 必须判目标问题未消除
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "rpt_hidden_target.obj");
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("rpt_hidden_target_out.obj");
+                StubModelCodec stub = new StubModelCodec("obj", new[] { ".obj" }, StubRepairCapabilities());
+                ModelDocument sourceDoc = NewStubRepairDocument(false);
+                ModelDocument expectedDoc = ApplyRepairRule(new UnusedVertexRepairRule(), sourceDoc).Document;
+                ModelInspectionReport before = NewStubReport("before", "unused_vertex");
+                ModelInspectionReport after = ModelInspectionReport.CreateWithTotals(
+                    "obj", outputPath, StubRepairCapabilities(), null, "模拟截断报告",
+                    new Dictionary<string, int>(StringComparer.Ordinal) { { "unused_vertex", 5 } });
+                stub.ReadHandler = path => string.Equals(Path.GetFullPath(path), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase)
+                    ? ModelReadResult.Succeeded(expectedDoc)
+                    : ModelReadResult.Succeeded(sourceDoc);
+                stub.InspectHandler = path => string.Equals(Path.GetFullPath(path), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase)
+                    ? after
+                    : before;
+                stub.WriteHandler = (doc, outPath, options) =>
+                {
+                    File.WriteAllText(outPath, "STUB_OUT", new UTF8Encoding(false));
+                    return ModelWriteResult.Succeeded(outPath, "模拟写入成功");
+                };
+                ConfigureStubCodec(env, stub);
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(!result.Success && result.Status == ModelRepairStatus.VerificationFailed &&
+                      result.FailureReason.Contains("目标问题未消除") &&
+                      result.FailureReason.Contains("unused_vertex") &&
+                      result.FailureReason.Contains("5 个") &&
+                      result.FailureReason.Contains("真实总数") &&
+                      result.CleanupSucceeded && !File.Exists(outputPath),
+                    "S3-B2-RPT: 目标问题被展示截断隐藏（展示 0 条但真实总数 5）时必须判目标未消除，不得误判成功");
+            }
+
+            // 4) 同代码真实总数增加但展示条数相同（100 vs 100）→ 必须检出增加
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "rpt_hidden_increase.obj");
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("rpt_hidden_increase_out.obj");
+                StubModelCodec stub = new StubModelCodec("obj", new[] { ".obj" }, StubRepairCapabilities());
+                ModelDocument sourceDoc = NewStubRepairDocument(false);
+                ModelDocument expectedDoc = ApplyRepairRule(new UnusedVertexRepairRule(), sourceDoc).Document;
+                var beforeIssues = new List<ModelInspectionIssue>();
+                var afterIssues = new List<ModelInspectionIssue>();
+                for (int i = 0; i < 100; i++)
+                {
+                    beforeIssues.Add(new ModelInspectionIssue(ModelIssueSeverity.Warning, "duplicate_vertex", "重复顶点 #" + i, "顶点 #" + i));
+                    afterIssues.Add(new ModelInspectionIssue(ModelIssueSeverity.Warning, "duplicate_vertex", "重复顶点 #" + i, "顶点 #" + i));
+                }
+
+                beforeIssues.Add(new ModelInspectionIssue(ModelIssueSeverity.Warning, "issue_limit_reached", "共 150 个", ""));
+                afterIssues.Add(new ModelInspectionIssue(ModelIssueSeverity.Warning, "issue_limit_reached", "共 160 个", ""));
+                beforeIssues.Add(new ModelInspectionIssue(ModelIssueSeverity.Info, "unused_vertex", "未使用顶点 #3", "顶点 #3"));
+                ModelInspectionReport before = ModelInspectionReport.CreateWithTotals(
+                    "obj", "before", StubRepairCapabilities(), beforeIssues, "模拟修复前截断报告",
+                    new Dictionary<string, int>(StringComparer.Ordinal) { { "duplicate_vertex", 150 }, { "unused_vertex", 1 } });
+                ModelInspectionReport after = ModelInspectionReport.CreateWithTotals(
+                    "obj", outputPath, StubRepairCapabilities(), afterIssues, "模拟修复后截断报告",
+                    new Dictionary<string, int>(StringComparer.Ordinal) { { "duplicate_vertex", 160 } });
+                stub.ReadHandler = path => string.Equals(Path.GetFullPath(path), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase)
+                    ? ModelReadResult.Succeeded(expectedDoc)
+                    : ModelReadResult.Succeeded(sourceDoc);
+                stub.InspectHandler = path => string.Equals(Path.GetFullPath(path), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase)
+                    ? after
+                    : before;
+                stub.WriteHandler = (doc, outPath, options) =>
+                {
+                    File.WriteAllText(outPath, "STUB_OUT", new UTF8Encoding(false));
+                    return ModelWriteResult.Succeeded(outPath, "模拟写入成功");
+                };
+                ConfigureStubCodec(env, stub);
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(!result.Success && result.Status == ModelRepairStatus.VerificationFailed &&
+                      result.FailureReason.Contains("新增或增加的问题代码") &&
+                      result.FailureReason.Contains("duplicate_vertex") &&
+                      result.FailureReason.Contains("150") && result.FailureReason.Contains("160") &&
+                      result.FailureReason.Contains("真实总数"),
+                    "S3-B2-RPT: 展示条数相同（100 vs 100）但真实总数 150→160 增加时必须检出失败");
+            }
+
+            // 5) 白名单收紧：materials_without_mtllib 新增不再被无条件放行
+            using (var env = new RepairTestEnv())
+            {
+                string sourcePath = env.CopySourceFixture("repair_unused_vertex.obj", "rpt_whitelist.obj");
+                AssetItem item = env.Import(sourcePath);
+                string outputPath = env.OutputPath("rpt_whitelist_out.obj");
+                StubModelCodec stub = new StubModelCodec("obj", new[] { ".obj" }, StubRepairCapabilities());
+                ModelDocument sourceDoc = NewStubRepairDocument(false);
+                ModelDocument expectedDoc = ApplyRepairRule(new UnusedVertexRepairRule(), sourceDoc).Document;
+                ModelInspectionReport before = ModelInspectionReport.Create("obj", "before", StubRepairCapabilities(), null, "干净报告");
+                ModelInspectionReport after = ModelInspectionReport.Create(
+                    "obj", outputPath, StubRepairCapabilities(),
+                    new[] { new ModelInspectionIssue(ModelIssueSeverity.Info, "materials_without_mtllib", "含材质但未声明 mtllib", "") },
+                    "模拟修复后新增提示");
+                stub.ReadHandler = path => string.Equals(Path.GetFullPath(path), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase)
+                    ? ModelReadResult.Succeeded(expectedDoc)
+                    : ModelReadResult.Succeeded(sourceDoc);
+                stub.InspectHandler = path => string.Equals(Path.GetFullPath(path), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase)
+                    ? after
+                    : before;
+                stub.WriteHandler = (doc, outPath, options) =>
+                {
+                    File.WriteAllText(outPath, "STUB_OUT", new UTF8Encoding(false));
+                    return ModelWriteResult.Succeeded(outPath, "模拟写入成功");
+                };
+                ConfigureStubCodec(env, stub);
+                ModelRepairResult result = env.Service.Execute(item, outputPath);
+                Check(!result.Success && result.Status == ModelRepairStatus.VerificationFailed &&
+                      result.FailureReason.Contains("新增或增加的问题代码") &&
+                      result.FailureReason.Contains("materials_without_mtllib") &&
+                      result.CleanupSucceeded && !File.Exists(outputPath),
+                    "S3-B2-RPT: 报告比较白名单已收紧，mtllib 规范化提示新增也不再被无条件放行");
+            }
+
+            // 6) Presenter 状态名称包含保真阻断
+            Check(ModelRepairPresenter.StatusDisplayName(ModelRepairStatus.FidelityLoss).Contains("无法无损保留"),
+                "S3-B2-RPT: 界面状态名称应明确区分“存在无法无损保留的数据”");
         }
 
         private static string ComputeRepairTestSha256(string path)

@@ -28,12 +28,29 @@ namespace AssetRepairTool.Services
 
         private const string ModuleName = "3D 模型";
 
-        private static readonly HashSet<string> AllowedReportNormalizationInfoCodes =
+        /// <summary>源 OBJ 解析阶段标记为“无法无损保留”的问题代码（命中任一即阻断自动修复）。</summary>
+        private static readonly HashSet<string> FidelityBlockingCodes =
             new HashSet<string>(StringComparer.Ordinal)
             {
-                "materials_without_mtllib",
-                "mtllib_without_materials",
-                "mtl_not_parsed"
+                "unsupported_directive",
+                "unsupported_smoothing",
+                "unsupported_line_element",
+                "unsupported_point_element",
+                "unsupported_vertex_w",
+                "unsupported_vertex_color",
+                "unsupported_component",
+                "multiple_group_names",
+                "root_group_promoted_to_object"
+            };
+
+        /// <summary>安全规范化记录（不阻断修复，在预览中作为非阻断提示展示）。</summary>
+        private static readonly HashSet<string> SafeNormalizationCodes =
+            new HashSet<string>(StringComparer.Ordinal)
+            {
+                "normalized_smoothing_off",
+                "normalized_vertex_w",
+                "partial_component",
+                "empty_directive_argument"
             };
 
         private readonly LoggingService _logging;
@@ -381,17 +398,25 @@ namespace AssetRepairTool.Services
                     }
                     else
                     {
-                        string documentMismatch;
-                        if (!CompareRepairedDocuments(preview.RepairedDocument, afterRead.Document, out documentMismatch))
+                        string mtlFailure;
+                        Dictionary<string, ModelVector3> mtlColors;
+                        if (!VerifyOutputMaterialLibrary(
+                                preview.RepairedDocument,
+                                afterRead.Document,
+                                preview.MaterialLibraryOutputPath,
+                                out mtlFailure,
+                                out mtlColors))
                         {
-                            verifyFailure = "修复后数据一致性校验失败：" + documentMismatch;
+                            verifyFailure = "修复后配套材质库校验失败：" + mtlFailure;
                         }
                         else
                         {
-                            string mtlFailure;
-                            if (!VerifyOutputMaterialLibrary(preview.RepairedDocument, afterRead.Document, preview.MaterialLibraryOutputPath, out mtlFailure))
+                            // 真实 OBJ 解析器不读取 MTL，重新读取文档中的材质颜色为默认值；
+                            // 材质颜色以刚校验通过的输出 MTL 实际 Kd 为准参与完整比较。
+                            string documentMismatch;
+                            if (!CompareRepairedDocuments(preview.RepairedDocument, afterRead.Document, out documentMismatch, mtlColors))
                             {
-                                verifyFailure = "修复后配套材质库校验失败：" + mtlFailure;
+                                verifyFailure = "修复后数据一致性校验失败：" + documentMismatch;
                             }
                             else
                             {
@@ -969,6 +994,45 @@ namespace AssetRepairTool.Services
                     sourceDocument));
             }
 
+            // 5a. 数据保真校验（必须在规则执行与写入前阻断，不能等写出后才发现丢失）：
+            //   - 源 OBJ 解析阶段标记为无法无损保留的特性；
+            //   - 源材质库（mtllib 实际指向的 MTL）内容与 OBJ 材质的一致性，并将源 Kd 合并入工作文档。
+            var fidelityNotes = new List<string>();
+            string objFidelityError = CheckObjFidelity(beforeReport, fidelityNotes);
+            if (objFidelityError != null)
+            {
+                return AbortWithSnapshot(snapshot, BlockedPreview(
+                    ModelRepairStatus.FidelityLoss,
+                    item,
+                    displayOutput,
+                    beforeReport,
+                    null,
+                    0,
+                    null,
+                    objFidelityError,
+                    sourceDocument));
+            }
+
+            string mtlFidelityError = ApplyMaterialLibraryFidelity(sourceDocument, snapshot, out List<string> mtlNotes);
+            if (mtlFidelityError != null)
+            {
+                return AbortWithSnapshot(snapshot, BlockedPreview(
+                    ModelRepairStatus.FidelityLoss,
+                    item,
+                    displayOutput,
+                    beforeReport,
+                    null,
+                    0,
+                    null,
+                    mtlFidelityError,
+                    sourceDocument));
+            }
+
+            if (mtlNotes != null && mtlNotes.Count > 0)
+            {
+                fidelityNotes.AddRange(mtlNotes);
+            }
+
             // 5b. 纹理引用硬阻断（服务层独立保护，不依赖 UI 警告；写入器同样硬拒绝）。
             string textureBlock = CheckDocumentTextures(sourceDocument, "源模型");
             if (textureBlock != null)
@@ -1085,9 +1149,9 @@ namespace AssetRepairTool.Services
                     sourceDocument));
             }
 
-            // 9. 非阻断提示（预期报告变化、写入器规范化、未修复问题）。
+            // 9. 非阻断提示（安全规范化记录、预期报告变化、写入器规范化、未修复问题）。
             var warnings = new List<string>();
-            AppendRepairWarnings(warnings, sourceDocument, workingDocument, beforeReport);
+            AppendRepairWarnings(warnings, sourceDocument, workingDocument, beforeReport, fidelityNotes);
 
             // 10. 写入器文档兼容性预检（不修改写入器；实际写出仍由写入器再次校验）。
             string compatibilityError = ValidateDocumentForObjWriter(workingDocument);
@@ -1254,8 +1318,21 @@ namespace AssetRepairTool.Services
             List<string> warnings,
             ModelDocument source,
             ModelDocument repaired,
-            ModelInspectionReport beforeReport)
+            ModelInspectionReport beforeReport,
+            IReadOnlyList<string> fidelityNotes)
         {
+            warnings.Add("写入器会规范化注释、空行、空白、负索引写法与浮点文本表示（不改变几何、索引与属性语义）；以下说明多项安全规范化与数据保真处理。");
+            if (fidelityNotes != null)
+            {
+                for (int i = 0; i < fidelityNotes.Count; i++)
+                {
+                    if (!string.IsNullOrWhiteSpace(fidelityNotes[i]) && !warnings.Contains(fidelityNotes[i]))
+                    {
+                        warnings.Add(fidelityNotes[i]);
+                    }
+                }
+            }
+
             bool beforeHasTexCoords = AnyMeshHasTexCoords(source);
             bool afterHasTexCoords = AnyMeshHasTexCoords(repaired);
             bool afterHasFaces = AnyMeshHasFaces(repaired);
@@ -1273,7 +1350,7 @@ namespace AssetRepairTool.Services
 
             if (repaired.Materials.Count > 0)
             {
-                warnings.Add("写入器将生成配套 MTL（仅 newmtl/Kd）并在输出 OBJ 写入新的 mtllib；原 mtllib 引用与 MTL 内容不会保留，重新检测时 mtllib 相关提示（materials_without_mtllib/mtllib_without_materials/mtl_not_parsed）可能变化，属于预期规范化。");
+                warnings.Add("写入器将生成配套 MTL（仅 newmtl/Kd）并在输出 OBJ 写入新的 mtllib；原 mtllib 引用写法与源 MTL 注释/额外记录不会保留（源 MTL 仅含 newmtl/Kd 时已校验并保留材质名称与 Kd），重新检测时 mtllib 相关提示（materials_without_mtllib/mtllib_without_materials/mtl_not_parsed）可能变化，属于预期规范化。");
             }
             else if (source.MaterialLibraryReferences.Count > 0)
             {
@@ -1520,6 +1597,190 @@ namespace AssetRepairTool.Services
             }
 
             return false;
+        }
+
+        // ------------------------------------------------------------------ 数据保真校验（P2-05 / P3-04）
+
+        /// <summary>
+        /// 检查解析阶段记录的数据保真问题：
+        /// - 命中无法无损保留的代码（顶点颜色、非单位 w、vt/vn 多余分量、s 平滑组、l/p 元素、未知指令、
+        ///   一行多组名、根级 g）→ 返回阻断原因并列出具体问题（保守策略，不在写入后才发现丢失）；
+        /// - 安全规范化标记（s off/s 0、w=1、单分量 vt、空参数指令等）仅记录为提示，不阻断。
+        /// </summary>
+        private static string CheckObjFidelity(ModelInspectionReport report, List<string> notes)
+        {
+            if (report == null)
+            {
+                return null;
+            }
+
+            var blockingMessages = new List<string>();
+            var blockingCodes = new List<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < report.Issues.Count; i++)
+            {
+                ModelInspectionIssue issue = report.Issues[i];
+                if (issue == null)
+                {
+                    continue;
+                }
+
+                if (FidelityBlockingCodes.Contains(issue.Code))
+                {
+                    if (seen.Add(issue.Code))
+                    {
+                        blockingCodes.Add(issue.Code);
+                    }
+
+                    if (blockingMessages.Count < 8 && !blockingMessages.Contains(issue.Message))
+                    {
+                        blockingMessages.Add(issue.Message);
+                    }
+                }
+                else if (SafeNormalizationCodes.Contains(issue.Code))
+                {
+                    string note = "【" + issue.Code + "】" + issue.Message;
+                    if (notes != null && notes.Count < 8 && !notes.Contains(note))
+                    {
+                        notes.Add(note);
+                    }
+                }
+            }
+
+            if (blockingMessages.Count == 0)
+            {
+                return null;
+            }
+
+            return "源模型包含当前无法无损保留的 OBJ 特性（" + string.Join("、", blockingCodes) + "），已阻止自动修复：" +
+                   string.Join("；", blockingMessages) +
+                   "。当前版本仅支持可无损往返的 OBJ 网格子集；上述内容在写出时会丢失，因此不允许修复。";
+        }
+
+        /// <summary>
+        /// 源材质库保真校验与 Kd 合并：
+        /// - 对源 OBJ 的 mtllib 实际指向且存在的每个 MTL，使用最小 MTL 读取器严格解析（仅 newmtl + Kd）；
+        ///   包含 map_Kd/Ks/Ka/Ns/d/illum 等任何不支持指令或格式错误 → 阻断（无法保证源 MTL 无损保留）；
+        /// - 多个 MTL 对同一材质定义不同 Kd → 阻断；
+        /// - MTL 中定义的材质集合必须与 OBJ 使用的材质集合完全一致：额外材质无法保留 → 阻断；缺失定义无法确认原始参数 → 阻断；
+        /// - 全部通过时把源 MTL 的 Kd 合并到源文档材质（规则深拷贝会保留），使输出 MTL 保留源材质颜色。
+        /// mtllib 引用但文件不存在的项按既有规范化处理（不阻断，由写入器重新生成最小 MTL）。
+        /// </summary>
+        private static string ApplyMaterialLibraryFidelity(ModelDocument sourceDocument, ModelSourceSnapshot snapshot, out List<string> notes)
+        {
+            notes = new List<string>();
+            if (sourceDocument == null)
+            {
+                return null;
+            }
+
+            var kdByName = new Dictionary<string, ModelVector3>(StringComparer.Ordinal);
+            var sourceMtlNames = new HashSet<string>(StringComparer.Ordinal);
+            string sourceDir = Path.GetDirectoryName(sourceDocument.SourcePath ?? string.Empty) ?? string.Empty;
+            string mergedFiles = string.Empty;
+
+            for (int i = 0; i < sourceDocument.MaterialLibraryReferences.Count; i++)
+            {
+                string reference = sourceDocument.MaterialLibraryReferences[i];
+                if (string.IsNullOrWhiteSpace(reference))
+                {
+                    continue;
+                }
+
+                string fullReference;
+                try
+                {
+                    string candidate = Path.IsPathRooted(reference) ? reference : Path.Combine(sourceDir, reference);
+                    fullReference = Path.GetFullPath(candidate);
+                }
+                catch (Exception)
+                {
+                    continue;
+                }
+
+                if (!File.Exists(fullReference))
+                {
+                    continue; // 引用的材质库文件不存在：不涉及原 MTL 内容丢失，沿用既有规范化
+                }
+
+                string readPath = fullReference;
+                if (snapshot != null && snapshot.TryGetSnapshotPath(fullReference, out string snapshotPath) && !string.IsNullOrEmpty(snapshotPath))
+                {
+                    readPath = snapshotPath;
+                }
+
+                ObjMtlReadResult mtlRead = ObjMtlReader.Read(readPath);
+                if (!mtlRead.Success || mtlRead.Document == null)
+                {
+                    return $"源材质库「{Path.GetFileName(fullReference)}」包含当前无法无损保留的内容（{mtlRead.ErrorCode}）：{mtlRead.Message} " +
+                           "当前修复仅支持仅含 newmtl 与 Kd 的 MTL 子集，写出时无法保留贴图/光照/透明度等属性，已阻止自动修复。";
+                }
+
+                for (int mi = 0; mi < mtlRead.Document.Materials.Count; mi++)
+                {
+                    ObjMtlMaterial mtlMaterial = mtlRead.Document.Materials[mi];
+                    sourceMtlNames.Add(mtlMaterial.Name);
+                    if (kdByName.TryGetValue(mtlMaterial.Name, out ModelVector3 existing))
+                    {
+                        if (existing.X != mtlMaterial.DiffuseColor.X ||
+                            existing.Y != mtlMaterial.DiffuseColor.Y ||
+                            existing.Z != mtlMaterial.DiffuseColor.Z)
+                        {
+                            return $"多个源材质库对材质「{mtlMaterial.Name}」定义了不同的 Kd，无法确认原始材质参数，已阻止自动修复。";
+                        }
+                    }
+                    else
+                    {
+                        kdByName[mtlMaterial.Name] = mtlMaterial.DiffuseColor;
+                    }
+                }
+
+                mergedFiles = string.IsNullOrEmpty(mergedFiles)
+                    ? Path.GetFileName(fullReference)
+                    : mergedFiles + "、" + Path.GetFileName(fullReference);
+            }
+
+            if (sourceMtlNames.Count == 0)
+            {
+                return null;
+            }
+
+            var docNames = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < sourceDocument.Materials.Count; i++)
+            {
+                ModelMaterial material = sourceDocument.Materials[i];
+                if (material == null)
+                {
+                    return $"源模型材质 #{i} 为空，无法确认与源材质库的对应关系。";
+                }
+
+                if (!docNames.Add(material.Name))
+                {
+                    return $"源模型材质名称重复「{material.Name}」，无法确认与源材质库的对应关系。";
+                }
+            }
+
+            foreach (string mtlName in sourceMtlNames)
+            {
+                if (!docNames.Contains(mtlName))
+                {
+                    return $"源材质库（{mergedFiles}）包含 OBJ 未引用的额外材质「{mtlName}」，当前修复只重写 OBJ 使用的材质，无法原样保留额外材质定义，已阻止自动修复。";
+                }
+            }
+
+            for (int i = 0; i < sourceDocument.Materials.Count; i++)
+            {
+                ModelMaterial material = sourceDocument.Materials[i];
+                if (!kdByName.TryGetValue(material.Name, out ModelVector3 kd))
+                {
+                    return $"OBJ 使用的材质「{material.Name}」在源材质库（{mergedFiles}）中缺少 newmtl/Kd 定义，无法确认原始材质参数，已阻止自动修复。";
+                }
+
+                material.DiffuseColor = new ModelVector3(kd.X, kd.Y, kd.Z);
+            }
+
+            notes.Add($"已校验源材质库（{mergedFiles}，仅 newmtl/Kd 子集）并将 {sourceDocument.Materials.Count} 个材质的 Kd 保留到输出 MTL。");
+            return null;
         }
 
         // ------------------------------------------------------------------ 写入器文档兼容性预检（只读镜像现有 ObjWriter 校验规则，不修改写入器）
@@ -1967,7 +2228,21 @@ namespace AssetRepairTool.Services
 
         // ------------------------------------------------------------------ 修复后校验
 
-        private static bool CompareRepairedDocuments(ModelDocument expected, ModelDocument actual, out string error)
+        /// <summary>
+        /// 修复前后完整文档一致性比较（供修复校验与自动化测试复用）：
+        /// 覆盖网格结构、顶点/UV/法线、面索引与属性、MaterialIndex、材质名称/漫反射颜色/纹理引用索引、
+        /// 纹理明细、节点名称/父子关系/关联网格索引；允许写入器已知规范化（网格名称、源路径、空数组与全 -1 等价）。
+        /// </summary>
+        public static bool CompareDocumentsForVerification(ModelDocument expected, ModelDocument actual, out string error)
+        {
+            return CompareRepairedDocuments(expected, actual, out error);
+        }
+
+        private static bool CompareRepairedDocuments(
+            ModelDocument expected,
+            ModelDocument actual,
+            out string error,
+            IReadOnlyDictionary<string, ModelVector3> actualMaterialColors = null)
         {
             error = null;
             if (expected == null || actual == null)
@@ -2003,6 +2278,21 @@ namespace AssetRepairTool.Services
                     error = $"层级节点 #{i} 名称或父子关系不一致。";
                     return false;
                 }
+
+                // Node.MeshIndex：期望值 >=0 时必须一致；期望为 -1（未指定关联）时允许重新读取得到 -1 或 0。
+                if (a.MeshIndex >= 0)
+                {
+                    if (a.MeshIndex != b.MeshIndex)
+                    {
+                        error = $"层级节点 #{i}（{a.Name}）关联网格索引不一致（期望 {a.MeshIndex}，实际 {b.MeshIndex}）。";
+                        return false;
+                    }
+                }
+                else if (b.MeshIndex != -1 && b.MeshIndex != 0)
+                {
+                    error = $"层级节点 #{i}（{a.Name}）关联网格索引不一致（期望未指定，实际 {b.MeshIndex}）。";
+                    return false;
+                }
             }
 
             if (expected.Materials.Count != actual.Materials.Count)
@@ -2020,12 +2310,51 @@ namespace AssetRepairTool.Services
                     error = $"材质 #{i} 名称不一致。";
                     return false;
                 }
+
+                ModelVector3 actualColor = b.DiffuseColor;
+                if (actualMaterialColors != null && actualMaterialColors.TryGetValue(a.Name, out ModelVector3 mtlColor))
+                {
+                    actualColor = mtlColor;
+                }
+
+                if (a.DiffuseColor.X != actualColor.X ||
+                    a.DiffuseColor.Y != actualColor.Y ||
+                    a.DiffuseColor.Z != actualColor.Z)
+                {
+                    error = $"材质 #{i}（{a.Name}）漫反射颜色不一致（期望 {a.DiffuseColor}，实际 {actualColor}）。";
+                    return false;
+                }
+
+                if (a.DiffuseTextureIndex != b.DiffuseTextureIndex)
+                {
+                    error = $"材质 #{i}（{a.Name}）纹理引用索引不一致（期望 {a.DiffuseTextureIndex}，实际 {b.DiffuseTextureIndex}）。";
+                    return false;
+                }
             }
 
             if (expected.Textures.Count != actual.Textures.Count)
             {
                 error = $"纹理数量不一致（期望 {expected.Textures.Count}，实际 {actual.Textures.Count}）。";
                 return false;
+            }
+
+            for (int i = 0; i < expected.Textures.Count; i++)
+            {
+                ModelTexture a = expected.Textures[i];
+                ModelTexture b = actual.Textures[i];
+                if (a == null || b == null)
+                {
+                    error = $"纹理 #{i} 为空。";
+                    return false;
+                }
+
+                if (!string.Equals(a.Name, b.Name, StringComparison.Ordinal) ||
+                    !string.Equals(a.Path, b.Path, StringComparison.Ordinal) ||
+                    a.IsEmbedded != b.IsEmbedded)
+                {
+                    error = $"纹理 #{i} 明细不一致（期望 名称「{a.Name}」路径「{a.Path}」嵌入={a.IsEmbedded}，实际 名称「{b.Name}」路径「{b.Path}」嵌入={b.IsEmbedded}）。";
+                    return false;
+                }
             }
 
             for (int mi = 0; mi < expected.Meshes.Count; mi++)
@@ -2219,9 +2548,11 @@ namespace AssetRepairTool.Services
             ModelDocument repairedDocument,
             ModelDocument rereadDocument,
             string expectedMtlPath,
-            out string error)
+            out string error,
+            out Dictionary<string, ModelVector3> verifiedColors)
         {
             error = null;
+            verifiedColors = new Dictionary<string, ModelVector3>(StringComparer.Ordinal);
             if (rereadDocument == null)
             {
                 error = "缺少重新读取的输出文档。";
@@ -2315,6 +2646,8 @@ namespace AssetRepairTool.Services
                     error = $"配套 MTL 材质 #{i}（{expected.Name}）的 Kd 数值不一致（期望 {expected.DiffuseColor}，实际 {actual.DiffuseColor}）。";
                     return false;
                 }
+
+                verifiedColors[expected.Name] = actual.DiffuseColor;
             }
 
             // 4. 输出 OBJ 的 usemtl 引用序列必须与 MTL 定义一致（所有材质引用均可对应）。
@@ -2364,6 +2697,7 @@ namespace AssetRepairTool.Services
             }
 
             // 只校验本次实际应用规则的目标问题必须消除；未选择规则对应的问题保留不算失败。
+            // 目标问题按“真实问题总数”判断，不能依赖可能被 100 条展示上限截断的 Issues 列表。
             var targetCodes = new HashSet<string>(StringComparer.Ordinal);
             if (appliedRules != null)
             {
@@ -2382,16 +2716,13 @@ namespace AssetRepairTool.Services
 
             foreach (string code in targetCodes)
             {
-                int remaining = CountReportCode(after, code);
+                int remaining = after.GetTotalIssueCount(code);
                 if (remaining > 0)
                 {
-                    error = $"目标问题未消除：「{code}」仍有 {remaining} 条。";
+                    error = $"目标问题未消除：「{code}」仍有 {remaining} 个（真实总数）。";
                     return false;
                 }
             }
-
-            Dictionary<string, int> beforeCounts = CountReportCodes(before);
-            Dictionary<string, int> afterCounts = CountReportCodes(after);
 
             bool hasMesh = false;
             bool allMeshesNoTexCoords = true;
@@ -2419,13 +2750,23 @@ namespace AssetRepairTool.Services
                 }
             }
 
-            foreach (KeyValuePair<string, int> pair in afterCounts)
+            // 按真实问题总数逐一代码比较（包含未逐条展示的截断条目）。
+            var allCodes = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string code in before.ActualCodeCounts.Keys)
             {
-                string code = pair.Key;
-                int afterCount = pair.Value;
+                allCodes.Add(code);
+            }
 
-                // 写入器规范化导致的 mtllib/MTL 提示变化属于预期差异。
-                if (AllowedReportNormalizationInfoCodes.Contains(code))
+            foreach (string code in after.ActualCodeCounts.Keys)
+            {
+                allCodes.Add(code);
+            }
+
+            foreach (string code in allCodes)
+            {
+                int beforeCount = before.GetTotalIssueCount(code);
+                int afterCount = after.GetTotalIssueCount(code);
+                if (afterCount <= beforeCount)
                 {
                     continue;
                 }
@@ -2441,58 +2782,17 @@ namespace AssetRepairTool.Services
                     continue;
                 }
 
-                int beforeCount = beforeCounts.TryGetValue(code, out int existing) ? existing : 0;
-                if (afterCount > beforeCount)
+                // 含材质模型由写入器生成新的 mtllib 时，允许出现 1 条 mtl_not_parsed（仅此规范化提示）。
+                if (code == "mtl_not_parsed" && afterCount <= 1 && repairedDocument != null && repairedDocument.Materials.Count > 0)
                 {
-                    error = $"修复后检测出现新增或增加的问题代码「{code}」（修复前 {beforeCount} 条，修复后 {afterCount} 条）。";
-                    return false;
+                    continue;
                 }
+
+                error = $"修复后检测出现新增或增加的问题代码「{code}」（修复前 {beforeCount} 个，修复后 {afterCount} 个，真实总数）。";
+                return false;
             }
 
             return true;
-        }
-
-        private static int CountReportCode(ModelInspectionReport report, string code)
-        {
-            int count = 0;
-            if (report == null)
-            {
-                return 0;
-            }
-
-            for (int i = 0; i < report.Issues.Count; i++)
-            {
-                if (string.Equals(report.Issues[i].Code, code, StringComparison.Ordinal))
-                {
-                    count++;
-                }
-            }
-
-            return count;
-        }
-
-        private static Dictionary<string, int> CountReportCodes(ModelInspectionReport report)
-        {
-            var counts = new Dictionary<string, int>(StringComparer.Ordinal);
-            if (report == null)
-            {
-                return counts;
-            }
-
-            for (int i = 0; i < report.Issues.Count; i++)
-            {
-                string code = report.Issues[i].Code ?? string.Empty;
-                if (counts.TryGetValue(code, out int current))
-                {
-                    counts[code] = current + 1;
-                }
-                else
-                {
-                    counts[code] = 1;
-                }
-            }
-
-            return counts;
         }
 
         // ------------------------------------------------------------------ 清理、状态与结果辅助

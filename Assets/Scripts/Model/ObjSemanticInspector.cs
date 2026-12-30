@@ -39,13 +39,15 @@ namespace AssetRepairTool.Model
             InspectDocument(document, collector);
 
             List<ModelInspectionIssue> issues = collector.Build();
+            Dictionary<string, int> actualCounts = collector.BuildActualCounts();
             string summary = BuildSummary(document, issues);
-            return ModelInspectionReport.Create(
+            return ModelInspectionReport.CreateWithTotals(
                 parseReport.FormatId,
                 parseReport.FilePath,
                 parseReport.Capabilities,
                 issues,
-                summary);
+                summary,
+                actualCounts);
         }
 
         // ------------------------------------------------------------------ 检测主流程
@@ -639,10 +641,21 @@ namespace AssetRepairTool.Model
 
             public void AddExisting(ModelInspectionIssue issue)
             {
-                if (issue != null)
+                if (issue == null)
                 {
-                    _existing.Add(issue);
+                    return;
                 }
+
+                _existing.Add(issue);
+                string code = issue.Code ?? string.Empty;
+                _counts.TryGetValue(code, out int existingCount);
+                _counts[code] = existingCount + 1;
+            }
+
+            /// <summary>各问题代码的实际总数（包含被展示上限截断的条目；不含 issue_limit_reached 提示）。</summary>
+            public Dictionary<string, int> BuildActualCounts()
+            {
+                return new Dictionary<string, int>(_counts, StringComparer.Ordinal);
             }
 
             public void Add(ModelIssueSeverity severity, string code, string message, string location)

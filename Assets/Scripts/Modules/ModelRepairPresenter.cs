@@ -1010,6 +1010,7 @@ namespace AssetRepairTool.Modules
                 case ModelRepairStatus.VerificationFailed: return "修复后校验失败";
                 case ModelRepairStatus.SourceModified: return "源文件发生变化";
                 case ModelRepairStatus.UnexpectedError: return "未预期异常";
+                case ModelRepairStatus.FidelityLoss: return "存在无法无损保留的数据";
                 default: return status.ToString();
             }
         }

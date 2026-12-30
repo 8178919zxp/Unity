@@ -64,7 +64,10 @@ namespace AssetRepairTool.Model
     /// </summary>
     public sealed class ModelInspectionReport
     {
+        private const string IssueLimitMarkerCode = "issue_limit_reached";
+
         private readonly ModelInspectionIssue[] _issues;
+        private readonly Dictionary<string, int> _actualCodeCounts;
 
         private ModelInspectionReport(
             string formatId,
@@ -73,7 +76,8 @@ namespace AssetRepairTool.Model
             bool inspectionSupported,
             ModelErrorCode errorCode,
             string summary,
-            ModelInspectionIssue[] issues)
+            ModelInspectionIssue[] issues,
+            IReadOnlyDictionary<string, int> actualCodeCounts)
         {
             FormatId = formatId ?? string.Empty;
             FilePath = filePath ?? string.Empty;
@@ -82,6 +86,31 @@ namespace AssetRepairTool.Model
             ErrorCode = errorCode;
             Summary = summary ?? string.Empty;
             _issues = issues ?? Array.Empty<ModelInspectionIssue>();
+
+            _actualCodeCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            if (actualCodeCounts != null)
+            {
+                foreach (KeyValuePair<string, int> pair in actualCodeCounts)
+                {
+                    if (!string.IsNullOrEmpty(pair.Key) && pair.Value > 0)
+                    {
+                        _actualCodeCounts[pair.Key] = pair.Value;
+                    }
+                }
+            }
+            else
+            {
+                for (int i = 0; i < _issues.Length; i++)
+                {
+                    string code = _issues[i].Code ?? string.Empty;
+                    if (!_actualCodeCounts.TryGetValue(code, out int current))
+                    {
+                        current = 0;
+                    }
+
+                    _actualCodeCounts[code] = current + 1;
+                }
+            }
 
             int errors = 0;
             int warnings = 0;
@@ -105,6 +134,25 @@ namespace AssetRepairTool.Model
             ErrorCount = errors;
             WarningCount = warnings;
             InfoCount = infos;
+
+            int total = 0;
+            foreach (KeyValuePair<string, int> pair in _actualCodeCounts)
+            {
+                total += pair.Value;
+            }
+
+            TotalIssueCount = total;
+            ListedIssueCount = _issues.Length;
+            int listedActual = 0;
+            for (int i = 0; i < _issues.Length; i++)
+            {
+                if (!string.Equals(_issues[i].Code, IssueLimitMarkerCode, StringComparison.Ordinal))
+                {
+                    listedActual++;
+                }
+            }
+
+            TruncatedIssueCount = total > listedActual ? total - listedActual : 0;
         }
 
         /// <summary>被检测格式 ID；未知格式时可能为空字符串。</summary>
@@ -130,6 +178,29 @@ namespace AssetRepairTool.Model
         public int ErrorCount { get; }
         public int WarningCount { get; }
         public int InfoCount { get; }
+
+        /// <summary>实际检出问题总数（按真实计数，不受展示截断影响）。</summary>
+        public int TotalIssueCount { get; }
+
+        /// <summary>报告中实际列出的问题条数（含 issue_limit_reached 截断提示条目）。</summary>
+        public int ListedIssueCount { get; }
+
+        /// <summary>被展示上限截断、未逐条列出但计入实际总数的问题条数。</summary>
+        public int TruncatedIssueCount { get; }
+
+        /// <summary>按问题代码查询实际问题总数（包含被展示截断的条目）。</summary>
+        public int GetTotalIssueCount(string code)
+        {
+            if (string.IsNullOrEmpty(code))
+            {
+                return 0;
+            }
+
+            return _actualCodeCounts.TryGetValue(code, out int count) ? count : 0;
+        }
+
+        /// <summary>各问题代码的实际总数快照（只读）。</summary>
+        public IReadOnlyDictionary<string, int> ActualCodeCounts => _actualCodeCounts;
 
         public bool HasErrors => ErrorCount > 0;
         public bool HasWarnings => WarningCount > 0;
@@ -161,7 +232,76 @@ namespace AssetRepairTool.Model
                 inspectionSupported: true,
                 errorCode: ModelErrorCode.None,
                 resolvedSummary,
-                list);
+                list,
+                null);
+        }
+
+        /// <summary>
+        /// 创建带真实问题计数的检测报告（用于报告展示被按代码截断时仍能按实际总数校验）：
+        /// actualCodeCounts 必须覆盖所有展示问题代码且计数不小于展示条数（不含 issue_limit_reached 提示条目）。
+        /// </summary>
+        public static ModelInspectionReport CreateWithTotals(
+            string formatId,
+            string filePath,
+            ModelCapabilities capabilities,
+            IEnumerable<ModelInspectionIssue> issues,
+            string summary,
+            IReadOnlyDictionary<string, int> actualCodeCounts)
+        {
+            if (string.IsNullOrWhiteSpace(formatId))
+            {
+                throw new ArgumentException("检测报告的格式 ID 不能为空。", nameof(formatId));
+            }
+
+            if (actualCodeCounts == null)
+            {
+                throw new ArgumentNullException(nameof(actualCodeCounts));
+            }
+
+            ModelInspectionIssue[] list = MaterializeIssues(issues);
+            var listedCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (int i = 0; i < list.Length; i++)
+            {
+                string code = list[i].Code ?? string.Empty;
+                if (string.Equals(code, IssueLimitMarkerCode, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                listedCounts.TryGetValue(code, out int current);
+                listedCounts[code] = current + 1;
+            }
+
+            foreach (KeyValuePair<string, int> pair in listedCounts)
+            {
+                if (!actualCodeCounts.TryGetValue(pair.Key, out int actual) || actual < pair.Value)
+                {
+                    throw new ArgumentException(
+                        $"实际问题计数缺少问题代码「{pair.Key}」或小于展示条数（展示 {pair.Value}）。",
+                        nameof(actualCodeCounts));
+                }
+            }
+
+            foreach (KeyValuePair<string, int> pair in actualCodeCounts)
+            {
+                if (string.IsNullOrWhiteSpace(pair.Key) || pair.Value < 0)
+                {
+                    throw new ArgumentException("实际问题计数不能包含空代码或负数。", nameof(actualCodeCounts));
+                }
+            }
+
+            string resolvedSummary = string.IsNullOrWhiteSpace(summary)
+                ? BuildDefaultSummary(formatId.Trim().ToLowerInvariant(), list)
+                : summary;
+            return new ModelInspectionReport(
+                formatId.Trim().ToLowerInvariant(),
+                filePath,
+                capabilities,
+                inspectionSupported: true,
+                errorCode: ModelErrorCode.None,
+                resolvedSummary,
+                list,
+                actualCodeCounts);
         }
 
         /// <summary>
@@ -200,7 +340,8 @@ namespace AssetRepairTool.Model
                 inspectionSupported: false,
                 errorCode: resolvedCode,
                 summary: message,
-                issues: new[] { issue });
+                issues: new[] { issue },
+                actualCodeCounts: null);
         }
 
         /// <summary>返回仅文件路径不同的报告副本（用于把基于临时快照的检测结果映射回原始源文件路径）。</summary>
@@ -213,7 +354,8 @@ namespace AssetRepairTool.Model
                 InspectionSupported,
                 ErrorCode,
                 Summary,
-                _issues);
+                _issues,
+                _actualCodeCounts);
         }
 
         private static ModelInspectionIssue[] MaterializeIssues(IEnumerable<ModelInspectionIssue> issues)
