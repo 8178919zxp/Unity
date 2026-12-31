@@ -19,7 +19,7 @@
 
 | 目录 | 项目 | 说明 |
 | --- | --- | --- |
-| [`AssetRepairTool/`](AssetRepairTool/README.md) | 素材修复工具（AssetRepairTool） | Unity 6000.3.31f1 开发的 Windows 桌面端素材检测与修复工具；3D 模型 / 图片 / 音频 / 天空盒四个模块，含统一修复闭环、自动化测试与答辩材料 |
+| [`AssetRepairTool/`](AssetRepairTool/README.md) | 素材修复工具（AssetRepairTool） | Unity 6000.3.31f1 开发的 Windows 桌面端素材检测与修复工具；3D 模型 / 图片 / 音频 / 天空盒四个模块，含统一修复闭环与自动化测试 |
 
 ```
 Unity/
@@ -30,7 +30,7 @@ Unity/
     ├── Assets/                # 源码、UI、场景、编辑器测试
     ├── Packages/              # 包清单
     ├── ProjectSettings/       # 工程设置
-    ├── Docs/                  # 7 篇核心文档 + 6 张精选截图
+    ├── Docs/                  # 5 篇正文文档 + 1 篇索引 + 6 张精选截图
     ├── Tests/                 # 可复现测试夹具
     └── .gitignore             # Unity 生成目录忽略规则
 ```
@@ -47,7 +47,7 @@ Unity/
 ## 如何查看
 
 - **直接运行软件**：前往 [Releases](https://github.com/8178919zxp/Unity/releases) 下载 Windows x64 免安装版。
-- **阅读文档**：从 [`AssetRepairTool/Docs/README.md`](AssetRepairTool/Docs/README.md) 进入，按推荐顺序阅读 7 篇核心文档（用户使用手册、需求分析与技术架构、模块功能与实现边界、OBJ 模块设计与实现、测试与验收报告、招聘答辩材料）。
+- **阅读文档**：从 [`AssetRepairTool/Docs/README.md`](AssetRepairTool/Docs/README.md) 文档索引进入，按推荐顺序阅读 5 篇正文文档（用户使用手册、需求分析与技术架构、模块功能与实现边界、OBJ 模块设计与实现、测试与验收报告）。
 - **查看源码 / 自行构建**：用 Unity Hub 以 `AssetRepairTool/` 为工程根目录打开（编辑器版本 `6000.3.31f1`），打开主场景 `Assets/Scenes/Main.unity` 进入 Play Mode 即可使用四模块页面。
 
 ## 资产与文档状态

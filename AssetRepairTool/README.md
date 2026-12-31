@@ -73,7 +73,7 @@ AssetRepairTool/
 │   └── UI/UXML|USS/        # 四模块页面与统一样式
 ├── Packages/manifest.json  # 仅 Unity 内置模块，无第三方包
 ├── ProjectSettings/        # 工程设置
-├── Docs/                   # 7 篇核心公开文档 + images/ 6 张精选截图
+├── Docs/                   # 5 篇正文文档 + 1 篇索引 + images/ 6 张精选截图
 ├── Tests/TestData/         # 可复现测试夹具（*.gitattributes 禁止行尾转换）
 └── .gitignore              # 忽略 Library/Temp/Obj/Logs/Build/UserSettings 等生成目录
 ```
@@ -113,7 +113,7 @@ AssetRepairTool/
 
 ## 七、文档索引
 
-公开文档只保留 7 篇核心文档（历史阶段原稿与原始验收证据含本机路径，已移出公开仓库，不再随仓库发布）：
+公开文档包含 5 篇正文文档与 1 篇文档索引（历史阶段原稿与原始验收证据含本机路径，已移出公开仓库，不再随仓库发布）：
 
 - [`Docs/README.md`](Docs/README.md)：文档索引与推荐阅读顺序（**从这里开始**）。
 - [`Docs/用户使用手册.md`](Docs/用户使用手册.md)：启动、界面、四模块操作、提示含义、FAQ。
@@ -121,5 +121,4 @@ AssetRepairTool/
 - [`Docs/模块功能与实现边界.md`](Docs/模块功能与实现边界.md)：四模块已实现 / 部分支持 / 暂不支持；图片设计稿 5 条规则与实际 3 条的差异说明。
 - [`Docs/OBJ模块设计与实现.md`](Docs/OBJ模块设计与实现.md)：OBJ 解析、语义检测、三条规则、事务写入、MTL 保真、四批整改结论。
 - [`Docs/测试与验收报告.md`](Docs/测试与验收报告.md)：自测、冒烟、构建产物、运行复验、声明核对表。
-- [`Docs/招聘答辩材料.md`](Docs/招聘答辩材料.md)：15 分钟讲解提纲、答辩问答与演示建议。
 - [`Docs/images/`](Docs/images/)：6 张精选脱敏截图。
